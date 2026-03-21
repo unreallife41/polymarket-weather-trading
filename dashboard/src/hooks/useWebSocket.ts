@@ -18,7 +18,7 @@ export function useWebSocket(url?: string): WSState {
   const reconnectTimeoutRef = useRef<number | undefined>(undefined);
   const isMountedRef = useRef<boolean>(true);
 
-  const wsUrl = url || `ws://${window.location.hostname}:3002`;
+  const wsUrl = url || `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
 
   const connect = useCallback(() => {
     if (!isMountedRef.current) return;

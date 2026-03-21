@@ -29,7 +29,7 @@ let heartbeatTimer: NodeJS.Timeout | null = null;
  * @returns WebSocketServer instance
  */
 export function initWebSocket(server: Server): WebSocketServer {
-  wss = new WebSocketServer({ server });
+  wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws: WebSocket) => {
     logger.info('[WS] Client connected');
