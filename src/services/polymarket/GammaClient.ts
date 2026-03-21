@@ -39,7 +39,7 @@ interface GammaMarket {
  */
 export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
   try {
-    const url = `${config.gammaApiUrl}/events?active=true&closed=false&limit=200`;
+    const url = `${config.gammaApiUrl}/events?tag_slug=weather&closed=false&limit=200`;
     const t0 = Date.now();
     const response = await fetch(url);
     const latencyMs = Date.now() - t0;
