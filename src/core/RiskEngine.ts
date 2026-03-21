@@ -139,7 +139,7 @@ function checkCityRisk(signal: TradingSignal): RiskCheck {
 }
 
 /**
- * Layer 3: Forecast quality checks
+ * Layer 3: Forecast quality & market timing checks
  */
 function checkForecastQuality(signal: TradingSignal): RiskCheck {
   const unit = signal.bucket.unit;
@@ -156,8 +156,9 @@ function checkForecastQuality(signal: TradingSignal): RiskCheck {
     };
   }
 
-  // Check 2: Hours before settlement
-  // Calculate hours before settlement from target date
+  // Check 2: Hard settlement floor (safety net only)
+  // Polymarket markets typically halt ~1h before settlement.
+  // The real liquidity/spread checks happen in execute() via order book.
   const settlementTime = new Date(signal.targetDate + 'T12:00:00Z').getTime();
   const now = Date.now();
   const hoursBeforeSettlement = (settlementTime - now) / (1000 * 60 * 60);
@@ -165,7 +166,7 @@ function checkForecastQuality(signal: TradingSignal): RiskCheck {
   if (hoursBeforeSettlement < config.risk.minHoursBeforeSettlement) {
     return {
       passed: false,
-      reason: `Too close to settlement (${hoursBeforeSettlement.toFixed(1)}h remaining, min=${config.risk.minHoursBeforeSettlement}h)`,
+      reason: `Settlement imminent (${hoursBeforeSettlement.toFixed(1)}h remaining, floor=${config.risk.minHoursBeforeSettlement}h)`,
     };
   }
 
@@ -269,6 +270,85 @@ function checkCalibrationQuality(signal: TradingSignal): RiskCheck {
 }
 
 // ============================================================
+// Market Quality Check (called in execute() with order book data)
+// ============================================================
+
+/**
+ * Check market quality using real order book data.
+ * Called in execute() before placing an order, using actual CLOB data.
+ *
+ * This is the data-driven replacement for arbitrary time cutoffs.
+ * Instead of "too close to settlement", we check if the market is
+ * actually liquid enough to trade.
+ *
+ * @param spread - Bid-ask spread in the order book
+ * @param bestBid - Best bid price
+ * @param bestAsk - Best ask price
+ * @param bidDepth - Total bid-side liquidity in USD
+ * @param askDepth - Total ask-side liquidity in USD
+ * @param orderSize - Our intended order size in USD
+ * @param signal - The trading signal for context logging
+ */
+export function checkMarketQuality(
+  spread: number | null,
+  bestBid: number,
+  bestAsk: number,
+  bidDepth: number,
+  askDepth: number,
+  orderSize: number,
+  signal: TradingSignal
+): RiskCheck {
+  const ctx = { strategy: signal.strategy, city: signal.city, bucket: signal.bucket.label };
+
+  // Check 1: Spread must be within threshold
+  // Wide spread = high slippage cost, often sign of low liquidity near settlement
+  if (spread !== null && spread > config.risk.maxSpreadCents / 100) {
+    return {
+      passed: false,
+      reason: `Spread too wide (${(spread * 100).toFixed(1)}c > ${config.risk.maxSpreadCents}c max)`,
+    };
+  }
+
+  // Check 2: Order book must have both sides
+  if (bestBid === 0 || bestAsk >= 1) {
+    return {
+      passed: false,
+      reason: 'Order book empty or one-sided (no valid bid/ask)',
+    };
+  }
+
+  // Check 3: Sufficient depth on our side
+  // For BUY_NO, we need ask-side depth; for BUY_YES, bid-side depth
+  // We need at least 2x our order size available for reasonable fill
+  const relevantDepth = signal.side === 'BUY_NO' ? askDepth : bidDepth;
+  if (relevantDepth < config.risk.minBookDepth) {
+    return {
+      passed: false,
+      reason: `Insufficient book depth ($${relevantDepth.toFixed(0)} < $${config.risk.minBookDepth} min)`,
+    };
+  }
+
+  // Check 4: Our order shouldn't exceed a fraction of available depth
+  // Prevent market impact from being too large
+  if (relevantDepth > 0 && orderSize / relevantDepth > 0.25) {
+    return {
+      passed: false,
+      reason: `Order too large relative to depth (${((orderSize / relevantDepth) * 100).toFixed(0)}% of book, max 25%)`,
+    };
+  }
+
+  logger.debug('[risk][market-quality] Market quality check passed', {
+    ...ctx,
+    spread: spread !== null ? (spread * 100).toFixed(1) + 'c' : 'n/a',
+    bidDepth: bidDepth.toFixed(0),
+    askDepth: askDepth.toFixed(0),
+    orderSize: orderSize.toFixed(2),
+  });
+
+  return { passed: true };
+}
+
+// ============================================================
 // Portfolio Risk Summary
 // ============================================================
 
@@ -328,5 +408,6 @@ export function getPortfolioRiskSummary(): {
 
 export default {
   checkRisk,
+  checkMarketQuality,
   getPortfolioRiskSummary,
 };

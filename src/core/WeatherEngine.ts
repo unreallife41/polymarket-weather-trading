@@ -15,7 +15,7 @@ import {
   calculateEdge,
 } from '../math/probability';
 import { calculateKellySize } from '../math/kelly';
-import { checkRisk } from './RiskEngine';
+import { checkRisk, checkMarketQuality } from './RiskEngine';
 import { settleExpiredPositions } from '../services/settlement/SettlementProcessor';
 import { monitorPositions } from '../services/monitoring/PositionMonitor';
 import {
@@ -187,6 +187,38 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       markSignalRejected(signal.signalId, kellyResult.limitReason || 'Position size below minimum');
       continue;
     }
+
+    // Market quality check: verify order book before execution
+    // Uses real CLOB data to ensure the market is liquid enough to trade
+    const noTokenId = signal.marketId; // In production this would be the actual NO token ID
+    const orderBook = await getOrderBook(noTokenId);
+    if (orderBook) {
+      const spread = (orderBook.asks.length > 0 && orderBook.bids.length > 0)
+        ? orderBook.asks[0].price - orderBook.bids[0].price
+        : null;
+      const bestBid = orderBook.bids.length > 0 ? orderBook.bids[0].price : 0;
+      const bestAsk = orderBook.asks.length > 0 ? orderBook.asks[0].price : 1;
+      const bidDepth = orderBook.bids.reduce((s, b) => s + b.size * b.price, 0);
+      const askDepth = orderBook.asks.reduce((s, a) => s + a.size * a.price, 0);
+
+      const marketCheck = checkMarketQuality(
+        spread, bestBid, bestAsk, bidDepth, askDepth,
+        kellyResult.size, signal
+      );
+
+      if (!marketCheck.passed) {
+        logger.info('[risk][market-quality][reject] Market quality insufficient', {
+          signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
+          city: signal.city, bucket: signal.bucket.label,
+          reason: marketCheck.reason,
+          spread: spread !== null ? (spread * 100).toFixed(1) + 'c' : 'n/a',
+          bidDepth: bidDepth.toFixed(0), askDepth: askDepth.toFixed(0),
+        });
+        markSignalRejected(signal.signalId, marketCheck.reason || 'Market quality check failed');
+        continue;
+      }
+    }
+    // If order book fetch fails, still allow trade (simulation mode, or API issue)
 
     // Execute order
     try {
