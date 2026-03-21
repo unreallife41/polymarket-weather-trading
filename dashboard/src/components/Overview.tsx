@@ -20,10 +20,12 @@ interface RiskData {
   maxDailyLoss: number;
   openPositions: number;
   maxConcurrentPositions: number;
+  positionUtilization: number;
   checks: {
-    totalExposureOk: boolean;
-    dailyLossOk: boolean;
-    positionCountOk: boolean;
+    totalExposure: boolean;
+    dailyLoss: boolean;
+    positionCount: boolean;
+    cityLimits: boolean;
   };
   status: string;
 }
@@ -194,7 +196,7 @@ export default function Overview() {
             <span className="text-[#94a3b8] text-sm">Overall Status</span>
             <span
               className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                riskData.status === 'healthy'
+                riskData.status === 'ok'
                   ? 'bg-green-500/20 text-green-400'
                   : riskData.status === 'warning'
                   ? 'bg-yellow-500/20 text-yellow-400'

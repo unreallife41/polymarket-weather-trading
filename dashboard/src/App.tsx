@@ -12,9 +12,10 @@ type Tab = 'overview' | 'signals' | 'trades' | 'positions' | 'cities' | 'logs';
 
 interface SystemStatus {
   status: string;
-  mode: string;
+  tradingMode: string;
   timestamp: string;
-  uptime: number;
+  uptime: string;
+  uptimeMs: number;
 }
 
 function App() {
@@ -22,8 +23,8 @@ function App() {
   const status = useApi<SystemStatus>('/api/status', 10000);
   const ws = useWebSocket();
 
-  const isConnected = status.data?.status === 'running' && ws.connected;
-  const tradingMode = status.data?.mode || 'unknown';
+  const isConnected = status.data?.status === 'ok' && ws.connected;
+  const tradingMode = status.data?.tradingMode || 'unknown';
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'overview', label: 'Overview' },

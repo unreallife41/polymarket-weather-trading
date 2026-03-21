@@ -38,12 +38,17 @@ export function useApi<T>(url: string, refreshInterval?: number): ApiState<T> {
           throw new Error(`HTTP error! status: ${response.status}`);
         }
 
-        const json = await response.json() as ApiResponse<T>;
+        const json = await response.json();
 
         if (!isMounted) return;
 
         if (json.success && json.data !== undefined) {
-          setData(json.data);
+          // Wrapped format: { success: true, data: T }
+          setData(json.data as T);
+          setError(null);
+        } else if (json.success === undefined) {
+          // Flat format (e.g. /api/status): treat entire response as data
+          setData(json as T);
           setError(null);
         } else {
           setError(json.error || 'Unknown error');
