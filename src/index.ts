@@ -2,6 +2,7 @@
 // Polymarket Weather Trading System - Entry Point
 // ============================================================
 
+import 'dotenv/config';  // Load .env file before any config reads
 import { config } from './config';
 import { initDatabase, closeDb } from './database';
 import { createApp } from './api/routes';
@@ -17,6 +18,7 @@ async function main() {
   logger.info('  Polymarket Weather Trading System');
   logger.info(`  Mode: ${config.tradingMode}`);
   logger.info(`  Bankroll: $${config.bankroll}`);
+  logger.info(`  OpenWeather API: ${config.weather.openweatherApiKey ? 'configured' : 'NOT configured'}`);
   logger.info('='.repeat(60));
 
   // 1. Initialize database
