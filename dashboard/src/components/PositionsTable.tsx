@@ -4,7 +4,8 @@ interface Position {
   positionId: string;
   city: string;
   targetDate: string;
-  targetTemp: number;
+  targetTemp: number | null;
+  bucketLabel: string | null;
   unit: string;
   side: string;
   strategy: string;
@@ -148,7 +149,7 @@ export default function PositionsTable() {
                     {formatDate(position.targetDate)}
                   </td>
                   <td className="px-4 py-3 text-sm text-[#f1f5f9] whitespace-nowrap">
-                    {position.targetTemp}°{position.unit}
+                    {position.bucketLabel || (position.targetTemp != null ? `${position.targetTemp}°` : '-')}
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap">
                     <span

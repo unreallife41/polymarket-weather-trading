@@ -210,6 +210,9 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
 
       // Create trade record
       const tradeId = randomUUID();
+      // Use boundary temp for lower_bound buckets (bucket.low is -Infinity)
+      const targetTemp = signal.bucket.type === 'lower_bound' ? signal.bucket.high : signal.bucket.low;
+
       const trade: TradeRecord = {
         tradeId,
         signalId: signal.signalId,
@@ -218,7 +221,8 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
         tokenId: undefined,
         city: signal.city,
         targetDate: signal.targetDate,
-        targetTemp: signal.bucket.low,
+        targetTemp,
+        bucketLabel: signal.bucket.label,
         unit: signal.bucket.unit,
         side: signal.side,
         strategy: signal.strategy,
@@ -247,7 +251,8 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
         marketId: signal.marketId,
         city: signal.city,
         targetDate: signal.targetDate,
-        targetTemp: signal.bucket.low,
+        targetTemp,
+        bucketLabel: signal.bucket.label,
         side: signal.side,
         strategy: signal.strategy,
         shares: fillResult.shares,

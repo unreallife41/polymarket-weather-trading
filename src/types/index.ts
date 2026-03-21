@@ -124,6 +124,7 @@ export interface TradeRecord {
   city: string;
   targetDate: string;
   targetTemp: number;
+  bucketLabel?: string;
   unit: TempUnit;
   side: TradeSide;
   strategy: Strategy;
@@ -150,6 +151,7 @@ export interface Position {
   city: string;
   targetDate: string;
   targetTemp: number;
+  bucketLabel?: string;
   side: TradeSide;
   strategy: Strategy;
   shares: number;

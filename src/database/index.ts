@@ -182,12 +182,12 @@ export function insertTrade(trade: TradeRecord): void {
   const stmt = db.prepare(`
     INSERT INTO trades (
       trade_id, signal_id, market_id, condition_id, token_id,
-      city, target_date, target_temp, unit, side, strategy,
+      city, target_date, target_temp, bucket_label, unit, side, strategy,
       price, size, shares, fee, status, pnl,
       forecast_max, forecast_sigma, forecast_probability,
       edge_cents, confidence, data_source, created_at,
       settled_at, settlement_temp
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   stmt.run(
@@ -199,6 +199,7 @@ export function insertTrade(trade: TradeRecord): void {
     trade.city,
     trade.targetDate,
     trade.targetTemp,
+    trade.bucketLabel || null,
     trade.unit,
     trade.side,
     trade.strategy,
@@ -325,10 +326,10 @@ export function insertPosition(position: Position): void {
 
   const stmt = db.prepare(`
     INSERT INTO positions (
-      position_id, market_id, city, target_date, target_temp,
+      position_id, market_id, city, target_date, target_temp, bucket_label,
       side, strategy, shares, avg_entry_price, total_cost,
       status, realized_pnl, opened_at, settled_at, expires_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   stmt.run(
@@ -337,6 +338,7 @@ export function insertPosition(position: Position): void {
     position.city,
     position.targetDate,
     position.targetTemp,
+    position.bucketLabel || null,
     position.side,
     position.strategy,
     position.shares,
@@ -710,6 +712,7 @@ function mapRowToTrade(row: any): TradeRecord {
     city: row.city,
     targetDate: row.target_date,
     targetTemp: row.target_temp,
+    bucketLabel: row.bucket_label,
     unit: row.unit,
     side: row.side,
     strategy: row.strategy,
@@ -738,6 +741,7 @@ function mapRowToPosition(row: any): Position {
     city: row.city,
     targetDate: row.target_date,
     targetTemp: row.target_temp,
+    bucketLabel: row.bucket_label,
     side: row.side,
     strategy: row.strategy,
     shares: row.shares,

@@ -4,7 +4,8 @@ interface TradeRecord {
   tradeId: string;
   city: string;
   targetDate: string;
-  targetTemp: number;
+  targetTemp: number | null;
+  bucketLabel: string | null;
   unit: string;
   side: string;
   strategy: string;
@@ -150,7 +151,7 @@ export default function TradesTable() {
                   })}
                 </td>
                 <td className="px-4 py-3 text-sm text-[#f1f5f9] whitespace-nowrap">
-                  {trade.targetTemp}°{trade.unit}
+                  {trade.bucketLabel || (trade.targetTemp != null ? `${trade.targetTemp}°${trade.unit}` : '-')}
                 </td>
                 <td className="px-4 py-3 whitespace-nowrap">
                   <span
