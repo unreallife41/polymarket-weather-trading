@@ -1,0 +1,135 @@
+// ============================================================
+// NWS API Integration for US Cities
+// ============================================================
+
+import { CityConfig, ForecastResult } from '../../types';
+import { config } from '../../config';
+
+interface GridpointMeta {
+  office: string;
+  gridX: number;
+  gridY: number;
+}
+
+interface NWSPeriod {
+  number: number;
+  name: string;
+  startTime: string;
+  endTime: string;
+  isDaytime: boolean;
+  temperature: number;
+  temperatureUnit: string;
+  shortForecast: string;
+}
+
+interface NWSForecastResponse {
+  properties: {
+    periods: NWSPeriod[];
+  };
+}
+
+interface NWSPointsResponse {
+  properties: {
+    forecast: string;
+    gridId: string;
+    gridX: number;
+    gridY: number;
+  };
+}
+
+// Cache gridpoint metadata per city to avoid redundant /points calls
+const gridpointCache = new Map<string, GridpointMeta>();
+
+/**
+ * Fetch weather forecast from NWS API for a given US city.
+ * Two-step process:
+ * 1. GET /points/{lat},{lon} to get forecast URL and grid metadata
+ * 2. GET the forecast URL to retrieve period forecasts
+ *
+ * Returns the daytime high temperature for the target date.
+ */
+export async function fetchForecast(
+  city: CityConfig,
+  targetDate: string
+): Promise<ForecastResult | null> {
+  try {
+    // Step 1: Get gridpoint metadata (cached)
+    let gridMeta = gridpointCache.get(city.name);
+    if (!gridMeta) {
+      const pointsUrl = `${config.nwsApiUrl}/points/${city.lat.toFixed(4)},${city.lon.toFixed(4)}`;
+      const pointsRes = await fetch(pointsUrl, {
+        headers: {
+          'User-Agent': 'polymarket-weather-trading (contact@example.com)',
+          'Accept': 'application/geo+json',
+        },
+      });
+
+      if (!pointsRes.ok) {
+        console.warn(`[NWS] Failed to fetch gridpoint for ${city.name}: ${pointsRes.status}`);
+        return null;
+      }
+
+      const pointsData = await pointsRes.json() as NWSPointsResponse;
+      gridMeta = {
+        office: pointsData.properties.gridId,
+        gridX: pointsData.properties.gridX,
+        gridY: pointsData.properties.gridY,
+      };
+      gridpointCache.set(city.name, gridMeta);
+    }
+
+    // Step 2: Fetch forecast using grid metadata
+    const forecastUrl = `${config.nwsApiUrl}/gridpoints/${gridMeta.office}/${gridMeta.gridX},${gridMeta.gridY}/forecast`;
+    const forecastRes = await fetch(forecastUrl, {
+      headers: {
+        'User-Agent': 'polymarket-weather-trading (contact@example.com)',
+        'Accept': 'application/geo+json',
+      },
+    });
+
+    if (!forecastRes.ok) {
+      console.warn(`[NWS] Failed to fetch forecast for ${city.name}: ${forecastRes.status}`);
+      return null;
+    }
+
+    const forecastData = await forecastRes.json() as NWSForecastResponse;
+    const periods = forecastData.properties.periods;
+
+    // Parse target date and find daytime high
+    const targetDateObj = new Date(targetDate + 'T12:00:00Z');
+    let maxTemp: number | null = null;
+
+    for (const period of periods) {
+      const periodStart = new Date(period.startTime);
+      const periodDate = periodStart.toISOString().split('T')[0];
+
+      if (periodDate === targetDate && period.isDaytime) {
+        // Found the daytime period for target date
+        maxTemp = period.temperature;
+        break;
+      }
+    }
+
+    if (maxTemp === null) {
+      console.warn(`[NWS] No daytime period found for ${city.name} on ${targetDate}`);
+      return null;
+    }
+
+    // Convert to Fahrenheit if needed (NWS returns F by default)
+    const result: ForecastResult = {
+      city: city.name,
+      source: 'nws',
+      forecastMax: maxTemp,
+      sigma: 0, // Will be set by ForecastRouter based on hoursBeforeSettlement
+      unit: 'F',
+      targetDate,
+      fetchedAt: new Date().toISOString(),
+      hoursBeforeSettlement: 0, // Will be calculated by ForecastRouter
+    };
+
+    return result;
+  } catch (error) {
+    console.warn(`[NWS] Error fetching forecast for ${city.name}:`, error);
+    return null;
+  }
+}

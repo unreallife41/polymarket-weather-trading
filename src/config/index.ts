@@ -1,0 +1,92 @@
+import { TradingMode } from '../types';
+
+export const config = {
+  port: parseInt(process.env.PORT || '3002', 10),
+  nodeEnv: process.env.NODE_ENV || 'development',
+  tradingMode: (process.env.TRADING_MODE || 'simulation') as TradingMode,
+
+  poly: {
+    privateKey: process.env.POLY_PRIVATE_KEY || '',
+    apiKey: process.env.POLY_API_KEY || '',
+    apiSecret: process.env.POLY_API_SECRET || '',
+    apiPassphrase: process.env.POLY_API_PASSPHRASE || '',
+    scaleFactor: parseFloat(process.env.POSITION_SCALE_FACTOR || '1.0'),
+  },
+
+  weather: {
+    openweatherApiKey: process.env.OPENWEATHER_API_KEY || '',
+    qweatherApiKey: process.env.QWEATHER_API_KEY || '',
+  },
+
+  bankroll: parseFloat(process.env.INITIAL_BANKROLL || '1000'),
+  dbPath: process.env.DB_PATH || './data/weather-trading.db',
+  logLevel: process.env.LOG_LEVEL || 'info',
+
+  // Scan & refresh intervals
+  scanIntervalMs: 5 * 60_000,        // 5 min
+  forecastRefreshMs: 30 * 60_000,     // 30 min
+
+  // W1: Oracle Arbitrage
+  w1: {
+    minEdgeCents: 3,
+    minNoPriceC: 0.80,
+    minNoPriceF: 0.72,
+    maxNoPrice: 0.98,
+    minConfidence: 0.70,
+  },
+
+  // W2: Enhanced Settlement Picking
+  w2: {
+    noThresholdC: 0.85,
+    noThresholdF: 0.78,
+    maxForecastProbability: 0.05,
+    minDistanceC: 3.0,
+    minDistanceF: 5.0,
+    maxHoursBeforeSettlement: 24,
+  },
+
+  // Position sizing
+  sizing: {
+    kellyMultiplier: 0.25,
+    maxPositionPct: 0.025,
+    minOrderSize: parseFloat(process.env.MIN_ORDER_SIZE || '1'),
+  },
+
+  // Risk management
+  risk: {
+    maxTotalExposure: 2000,
+    maxDailyLoss: 200,
+    maxConcurrentPositions: 25,
+    maxCityExposure: 500,
+    maxCityConsecutiveLosses: 3,
+    maxForecastSigmaC: 4.0,
+    maxForecastSigmaF: 7.0,
+    minHoursBeforeSettlement: 3,
+    minBoundaryDistanceC: 1.0,
+    minBoundaryDistanceF: 2.0,
+    minCalibrationSamples: 7,
+    minCalibrationSamplesSeoul: 14,
+    maxCalibrationMaeC: 3.0,
+    maxCalibrationMaeF: 5.0,
+  },
+
+  // Default sigma by forecast horizon
+  defaultSigma: {
+    C: { 6: 1.4, 12: 2.0, 24: 2.5, 48: 3.3 } as Record<number, number>,
+    F: { 6: 2.5, 12: 3.5, 24: 4.5, 48: 6.0 } as Record<number, number>,
+  },
+
+  // Gamma API
+  gammaApiUrl: 'https://gamma-api.polymarket.com',
+  clobApiUrl: 'https://clob.polymarket.com',
+  nwsApiUrl: 'https://api.weather.gov',
+  openweatherApiUrl: 'https://api.openweathermap.org',
+};
+
+export function getSigma(unit: 'F' | 'C', hoursAhead: number): number {
+  const table = config.defaultSigma[unit];
+  if (hoursAhead <= 6) return table[6];
+  if (hoursAhead <= 12) return table[12];
+  if (hoursAhead <= 24) return table[24];
+  return table[48];
+}

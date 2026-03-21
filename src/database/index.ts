@@ -1,0 +1,782 @@
+// ============================================================
+// SQLite Database Wrapper
+// Provides all database operations for the weather trading system
+// ============================================================
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const Database = require('better-sqlite3');
+import {
+  TradingSignal,
+  TradeRecord,
+  Position,
+  CityCalibration,
+  PortfolioSnapshot,
+  TradeStatus,
+  PositionStatus,
+  ForecastSource,
+} from '../types';
+
+// Declare node modules (workaround for type resolution issues)
+declare const require: any;
+declare const __dirname: string;
+const fs = require('fs');
+const path = require('path');
+
+// ============================================================
+// Global State
+// ============================================================
+
+let db: any = null;
+
+// ============================================================
+// Initialization
+// ============================================================
+
+/**
+ * Initialize database connection and schema
+ * @param dbPath - Path to SQLite database file
+ * @returns Database instance
+ */
+export function initDatabase(dbPath: string): any {
+  // Ensure data directory exists
+  const dbDir = path.dirname(dbPath);
+  if (!fs.existsSync(dbDir)) {
+    fs.mkdirSync(dbDir, { recursive: true });
+  }
+
+  // Open database connection
+  db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+
+  // Read and execute schema
+  const schemaPath = path.join(__dirname, 'schema.sql');
+  const schema = fs.readFileSync(schemaPath, 'utf-8');
+  db.exec(schema);
+
+  console.log(`[Database] Initialized at ${dbPath}`);
+  return db;
+}
+
+/**
+ * Get current database instance
+ * @throws Error if database not initialized
+ */
+export function getDb(): any {
+  if (!db) {
+    throw new Error('Database not initialized. Call initDatabase() first.');
+  }
+  return db;
+}
+
+/**
+ * Close database connection
+ */
+export function closeDb(): void {
+  if (db) {
+    db.close();
+    db = null;
+    console.log('[Database] Connection closed');
+  }
+}
+
+// ============================================================
+// Signals
+// ============================================================
+
+/**
+ * Insert a trading signal
+ */
+export function insertSignal(signal: Omit<TradingSignal, 'createdAt'> & { executed?: boolean; rejectedReason?: string }): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT INTO signals (
+      signal_id, market_id, city, target_date, target_temp,
+      strategy, forecast_max, forecast_sigma, forecast_probability,
+      market_no_price, implied_no_probability, edge_cents,
+      kelly_fraction, recommended_size, confidence, executed,
+      rejected_reason, data_source
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    signal.signalId,
+    signal.marketId,
+    signal.city,
+    signal.targetDate,
+    signal.bucket.low, // Use low temp as target_temp
+    signal.strategy,
+    signal.forecastMax,
+    signal.forecastSigma,
+    signal.forecastProbability,
+    signal.marketNoPrice,
+    signal.impliedNoProbability,
+    signal.edgeCents,
+    signal.kellyFraction,
+    signal.recommendedSize,
+    signal.confidence,
+    signal.executed ? 1 : 0,
+    signal.rejectedReason || null,
+    signal.dataSource
+  );
+}
+
+/**
+ * Get recent signals
+ */
+export function getRecentSignals(limit: number = 50): TradingSignal[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM signals
+    ORDER BY created_at DESC
+    LIMIT ?
+  `);
+
+  const rows = stmt.all(limit) as any[];
+  return rows.map(mapRowToSignal);
+}
+
+/**
+ * Mark signal as executed
+ */
+export function markSignalExecuted(signalId: string): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    UPDATE signals
+    SET executed = 1
+    WHERE signal_id = ?
+  `);
+
+  stmt.run(signalId);
+}
+
+/**
+ * Mark signal as rejected
+ */
+export function markSignalRejected(signalId: string, reason: string): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    UPDATE signals
+    SET executed = 0, rejected_reason = ?
+    WHERE signal_id = ?
+  `);
+
+  stmt.run(reason, signalId);
+}
+
+// ============================================================
+// Trades
+// ============================================================
+
+/**
+ * Insert a trade record
+ */
+export function insertTrade(trade: TradeRecord): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT INTO trades (
+      trade_id, signal_id, market_id, condition_id, token_id,
+      city, target_date, target_temp, unit, side, strategy,
+      price, size, shares, fee, status, pnl,
+      forecast_max, forecast_sigma, forecast_probability,
+      edge_cents, confidence, data_source, created_at,
+      settled_at, settlement_temp
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    trade.tradeId,
+    trade.signalId,
+    trade.marketId,
+    trade.conditionId || null,
+    trade.tokenId || null,
+    trade.city,
+    trade.targetDate,
+    trade.targetTemp,
+    trade.unit,
+    trade.side,
+    trade.strategy,
+    trade.price,
+    trade.size,
+    trade.shares,
+    trade.fee,
+    trade.status,
+    trade.pnl || null,
+    trade.forecastMax || null,
+    trade.forecastSigma || null,
+    trade.forecastProbability || null,
+    trade.edgeCents || null,
+    trade.confidence || null,
+    trade.dataSource || null,
+    trade.createdAt,
+    trade.settledAt || null,
+    trade.settlementTemp || null
+  );
+}
+
+/**
+ * Update trade status and settlement data
+ */
+export function updateTradeStatus(
+  tradeId: string,
+  status: TradeStatus,
+  pnl?: number,
+  settlementTemp?: number,
+  settledAt?: string
+): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    UPDATE trades
+    SET status = ?, pnl = ?, settlement_temp = ?, settled_at = ?
+    WHERE trade_id = ?
+  `);
+
+  stmt.run(
+    status,
+    pnl !== undefined ? pnl : null,
+    settlementTemp !== undefined ? settlementTemp : null,
+    settledAt || null,
+    tradeId
+  );
+}
+
+/**
+ * Get trades from today
+ */
+export function getTodayTrades(): TradeRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM trades
+    WHERE date(created_at) = date('now')
+    ORDER BY created_at DESC
+  `);
+
+  const rows = stmt.all() as any[];
+  return rows.map(mapRowToTrade);
+}
+
+/**
+ * Get trades by strategy
+ */
+export function getTradesByStrategy(strategy: string): TradeRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM trades
+    WHERE strategy = ?
+    ORDER BY created_at DESC
+  `);
+
+  const rows = stmt.all(strategy) as any[];
+  return rows.map(mapRowToTrade);
+}
+
+/**
+ * Get daily PnL
+ */
+export function getDailyPnl(date?: string): number {
+  if (!db) throw new Error('Database not initialized');
+
+  const targetDate = date || new Date().toISOString().split('T')[0];
+
+  const stmt = db.prepare(`
+    SELECT COALESCE(SUM(pnl), 0) as total_pnl
+    FROM trades
+    WHERE date(created_at) = ?
+  `);
+
+  const result = stmt.get(targetDate) as any;
+  return result.total_pnl || 0;
+}
+
+/**
+ * Get all trades for a specific market
+ */
+export function getTradesByMarket(marketId: string): TradeRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM trades
+    WHERE market_id = ?
+    ORDER BY created_at ASC
+  `);
+
+  const rows = stmt.all(marketId) as any[];
+  return rows.map(mapRowToTrade);
+}
+
+// ============================================================
+// Positions
+// ============================================================
+
+/**
+ * Insert a position
+ */
+export function insertPosition(position: Position): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT INTO positions (
+      position_id, market_id, city, target_date, target_temp,
+      side, strategy, shares, avg_entry_price, total_cost,
+      status, realized_pnl, opened_at, settled_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    position.positionId,
+    position.marketId,
+    position.city,
+    position.targetDate,
+    position.targetTemp,
+    position.side,
+    position.strategy,
+    position.shares,
+    position.avgEntryPrice,
+    position.totalCost,
+    position.status,
+    position.realizedPnl || null,
+    position.openedAt,
+    position.settledAt || null,
+    position.expiresAt
+  );
+}
+
+/**
+ * Update position status
+ */
+export function updatePositionStatus(
+  positionId: string,
+  status: PositionStatus,
+  pnl?: number,
+  settledAt?: string
+): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    UPDATE positions
+    SET status = ?, realized_pnl = ?, settled_at = ?
+    WHERE position_id = ?
+  `);
+
+  stmt.run(
+    status,
+    pnl !== undefined ? pnl : null,
+    settledAt || null,
+    positionId
+  );
+}
+
+/**
+ * Get all open positions
+ */
+export function getOpenPositions(): Position[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM positions
+    WHERE status = 'open'
+    ORDER BY opened_at ASC
+  `);
+
+  const rows = stmt.all() as any[];
+  return rows.map(mapRowToPosition);
+}
+
+/**
+ * Get positions by city
+ */
+export function getPositionsByCity(city: string): Position[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM positions
+    WHERE city = ?
+    ORDER BY opened_at DESC
+  `);
+
+  const rows = stmt.all(city) as any[];
+  return rows.map(mapRowToPosition);
+}
+
+/**
+ * Get positions by target date
+ */
+export function getPositionsByDate(date: string): Position[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM positions
+    WHERE target_date = ?
+    ORDER BY opened_at DESC
+  `);
+
+  const rows = stmt.all(date) as any[];
+  return rows.map(mapRowToPosition);
+}
+
+// ============================================================
+// Forecast History
+// ============================================================
+
+export interface ForecastHistoryRecord {
+  city: string;
+  targetDate: string;
+  source: ForecastSource;
+  forecastMax: number;
+  forecastMin?: number;
+  forecastTime: string;
+  hoursBeforeSettlement: number;
+  actualMax?: number;
+  actualSource?: string;
+  error?: number;
+}
+
+/**
+ * Insert forecast history record
+ */
+export function insertForecastHistory(record: ForecastHistoryRecord): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO forecast_history (
+      city, target_date, source, forecast_max, forecast_min,
+      forecast_time, hours_before_settlement, actual_max,
+      actual_source, error
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    record.city,
+    record.targetDate,
+    record.source,
+    record.forecastMax,
+    record.forecastMin || null,
+    record.forecastTime,
+    record.hoursBeforeSettlement,
+    record.actualMax || null,
+    record.actualSource || null,
+    record.error || null
+  );
+}
+
+/**
+ * Get forecast history for a city/date
+ */
+export function getForecastHistory(city: string, date: string): ForecastHistoryRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM forecast_history
+    WHERE city = ? AND target_date = ?
+    ORDER BY forecast_time ASC
+  `);
+
+  const rows = stmt.all(city, date) as any[];
+  return rows.map((row) => ({
+    city: row.city,
+    targetDate: row.target_date,
+    source: row.source as ForecastSource,
+    forecastMax: row.forecast_max,
+    forecastMin: row.forecast_min,
+    forecastTime: row.forecast_time,
+    hoursBeforeSettlement: row.hours_before_settlement,
+    actualMax: row.actual_max,
+    actualSource: row.actual_source,
+    error: row.error,
+  }));
+}
+
+/**
+ * Update forecast history with actual temperature
+ */
+export function updateForecastActual(
+  city: string,
+  targetDate: string,
+  actualMax: number,
+  actualSource: string
+): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    UPDATE forecast_history
+    SET actual_max = ?,
+        actual_source = ?,
+        error = forecast_max - ?
+    WHERE city = ? AND target_date = ? AND actual_max IS NULL
+  `);
+
+  stmt.run(actualMax, actualSource, actualMax, city, targetDate);
+}
+
+// ============================================================
+// City Calibration
+// ============================================================
+
+/**
+ * Get city calibration data
+ */
+export function getCityCalibration(city: string, source: ForecastSource): CityCalibration | null {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM city_calibration
+    WHERE city = ? AND source = ?
+  `);
+
+  const row = stmt.get(city, source) as any;
+  if (!row) return null;
+
+  return {
+    city: row.city,
+    source: row.source as ForecastSource,
+    rollingBias: row.rolling_bias,
+    rollingMae: row.rolling_mae,
+    rollingRmse: row.rolling_rmse,
+    sampleCount: row.sample_count,
+    alpha: row.alpha,
+    lastUpdated: row.last_updated,
+  };
+}
+
+/**
+ * Insert or update city calibration
+ */
+export function upsertCityCalibration(
+  city: string,
+  source: ForecastSource,
+  data: Partial<CityCalibration>
+): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT INTO city_calibration (
+      city, source, rolling_bias, rolling_mae, rolling_rmse,
+      sample_count, alpha, last_updated
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(city, source) DO UPDATE SET
+      rolling_bias = excluded.rolling_bias,
+      rolling_mae = excluded.rolling_mae,
+      rolling_rmse = excluded.rolling_rmse,
+      sample_count = excluded.sample_count,
+      alpha = excluded.alpha,
+      last_updated = datetime('now')
+  `);
+
+  stmt.run(
+    city,
+    source,
+    data.rollingBias ?? 0,
+    data.rollingMae ?? 2.0,
+    data.rollingRmse ?? 3.0,
+    data.sampleCount ?? 0,
+    data.alpha ?? 0.15
+  );
+}
+
+// ============================================================
+// Portfolio Snapshots
+// ============================================================
+
+/**
+ * Get current portfolio snapshot
+ */
+export function getPortfolioSnapshot(): PortfolioSnapshot {
+  if (!db) throw new Error('Database not initialized');
+
+  // Calculate from trades table
+  const stmt = db.prepare(`
+    SELECT
+      COUNT(*) as total_trades,
+      SUM(CASE WHEN status = 'settled_win' THEN 1 ELSE 0 END) as win_count,
+      SUM(CASE WHEN status = 'settled_loss' THEN 1 ELSE 0 END) as loss_count,
+      COALESCE(SUM(pnl), 0) as total_pnl
+    FROM trades
+  `);
+
+  const tradeStats = stmt.get() as any;
+
+  // Count open positions
+  const posStmt = db.prepare(`
+    SELECT
+      COUNT(*) as open_positions,
+      COALESCE(SUM(total_cost), 0) as deployed_capital
+    FROM positions
+    WHERE status = 'open'
+  `);
+
+  const posStats = posStmt.get() as any;
+
+  const totalCapital = 10000; // Default from config
+  const deployedCapital = posStats.deployed_capital || 0;
+  const availableCapital = totalCapital - deployedCapital + tradeStats.total_pnl;
+
+  const totalTrades = tradeStats.total_trades || 0;
+  const winCount = tradeStats.win_count || 0;
+  const lossCount = tradeStats.loss_count || 0;
+  const settledTrades = winCount + lossCount;
+  const winRate = settledTrades > 0 ? winCount / settledTrades : 0;
+
+  return {
+    totalCapital,
+    deployedCapital,
+    availableCapital,
+    openPositions: posStats.open_positions || 0,
+    totalTrades,
+    winCount,
+    lossCount,
+    totalPnl: tradeStats.total_pnl || 0,
+    winRate,
+  };
+}
+
+/**
+ * Insert portfolio snapshot
+ */
+export function insertPortfolioSnapshot(snapshot: PortfolioSnapshot): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT INTO portfolio_snapshots (
+      total_capital, deployed_capital, available_capital,
+      open_positions, total_trades, win_count, loss_count,
+      total_pnl, win_rate
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    snapshot.totalCapital,
+    snapshot.deployedCapital,
+    snapshot.availableCapital,
+    snapshot.openPositions,
+    snapshot.totalTrades,
+    snapshot.winCount,
+    snapshot.lossCount,
+    snapshot.totalPnl,
+    snapshot.winRate
+  );
+}
+
+// ============================================================
+// Mapping Functions
+// ============================================================
+
+function mapRowToSignal(row: any): TradingSignal {
+  return {
+    signalId: row.signal_id,
+    marketId: row.market_id,
+    city: row.city,
+    targetDate: row.target_date,
+    bucket: {
+      type: 'single',
+      low: row.target_temp,
+      high: row.target_temp,
+      unit: 'F',
+      label: `${row.target_temp}°F`,
+    },
+    strategy: row.strategy,
+    side: 'BUY_NO',
+    forecastMax: row.forecast_max,
+    forecastSigma: row.forecast_sigma,
+    forecastProbability: row.forecast_probability,
+    marketNoPrice: row.market_no_price,
+    marketYesPrice: 1 - row.market_no_price,
+    impliedNoProbability: row.implied_no_probability,
+    edgeCents: row.edge_cents,
+    kellyFraction: row.kelly_fraction,
+    recommendedSize: row.recommended_size,
+    confidence: row.confidence,
+    dataSource: row.data_source as ForecastSource,
+    createdAt: row.created_at,
+  };
+}
+
+function mapRowToTrade(row: any): TradeRecord {
+  return {
+    tradeId: row.trade_id,
+    signalId: row.signal_id,
+    marketId: row.market_id,
+    conditionId: row.condition_id,
+    tokenId: row.token_id,
+    city: row.city,
+    targetDate: row.target_date,
+    targetTemp: row.target_temp,
+    unit: row.unit,
+    side: row.side,
+    strategy: row.strategy,
+    price: row.price,
+    size: row.size,
+    shares: row.shares,
+    fee: row.fee,
+    status: row.status,
+    pnl: row.pnl,
+    forecastMax: row.forecast_max,
+    forecastSigma: row.forecast_sigma,
+    forecastProbability: row.forecast_probability,
+    edgeCents: row.edge_cents,
+    confidence: row.confidence,
+    dataSource: row.data_source,
+    createdAt: row.created_at,
+    settledAt: row.settled_at,
+    settlementTemp: row.settlement_temp,
+  };
+}
+
+function mapRowToPosition(row: any): Position {
+  return {
+    positionId: row.position_id,
+    marketId: row.market_id,
+    city: row.city,
+    targetDate: row.target_date,
+    targetTemp: row.target_temp,
+    side: row.side,
+    strategy: row.strategy,
+    shares: row.shares,
+    avgEntryPrice: row.avg_entry_price,
+    totalCost: row.total_cost,
+    status: row.status,
+    realizedPnl: row.realized_pnl,
+    openedAt: row.opened_at,
+    settledAt: row.settled_at,
+    expiresAt: row.expires_at,
+  };
+}
+
+// ============================================================
+// Export All Functions
+// ============================================================
+
+export default {
+  initDatabase,
+  getDb,
+  closeDb,
+  insertSignal,
+  getRecentSignals,
+  markSignalExecuted,
+  markSignalRejected,
+  insertTrade,
+  updateTradeStatus,
+  getTodayTrades,
+  getTradesByStrategy,
+  getDailyPnl,
+  getTradesByMarket,
+  insertPosition,
+  updatePositionStatus,
+  getOpenPositions,
+  getPositionsByCity,
+  getPositionsByDate,
+  insertForecastHistory,
+  getForecastHistory,
+  updateForecastActual,
+  getCityCalibration,
+  upsertCityCalibration,
+  getPortfolioSnapshot,
+  insertPortfolioSnapshot,
+};

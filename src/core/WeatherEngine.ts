@@ -1,0 +1,501 @@
+// ============================================================
+// Weather Trading Engine - Main Scan-Evaluate-Execute Loop
+// ============================================================
+
+import { randomUUID } from 'crypto';
+import { config } from '../config';
+import { CITIES } from '../config/cities';
+import { discoverWeatherEvents } from '../services/polymarket/GammaClient';
+import { getOrderBook } from '../services/polymarket/CLOBClient';
+import { getForecast } from '../services/forecast/ForecastRouter';
+import { calibrateForecast } from '../services/calibration/BiasCalibrator';
+import {
+  calculateTemperatureProbabilities,
+  calculateEdge,
+} from '../math/probability';
+import { calculateKellySize } from '../math/kelly';
+import { checkRisk } from './RiskEngine';
+import {
+  insertSignal,
+  insertTrade,
+  insertPosition,
+  getOpenPositions,
+  markSignalExecuted,
+  markSignalRejected,
+  getPortfolioSnapshot,
+} from '../database';
+import { simulateOrder, isSimulationMode } from '../services/polymarket/CLOBClient';
+import {
+  WeatherEvent,
+  WeatherMarket,
+  TradingSignal,
+  TradeRecord,
+  Position,
+  CalibratedForecast,
+} from '../types';
+
+// ============================================================
+// Global State
+// ============================================================
+
+let engineRunning = false;
+let scanInterval: NodeJS.Timeout | null = null;
+
+// ============================================================
+// Main Engine Functions
+// ============================================================
+
+/**
+ * Scan: Discover all active weather events from Polymarket
+ */
+export async function scan(): Promise<WeatherEvent[]> {
+  console.log('[WeatherEngine] Scanning for weather events...');
+  const events = await discoverWeatherEvents();
+  console.log(`[WeatherEngine] Found ${events.length} active weather events`);
+  return events;
+}
+
+/**
+ * Evaluate: Analyze all events and generate trading signals
+ */
+export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]> {
+  console.log('[WeatherEngine] Evaluating events for trading opportunities...');
+  const signals: TradingSignal[] = [];
+
+  for (const event of events) {
+    // Get city config
+    const cityConfig = CITIES[event.city];
+    if (!cityConfig) {
+      console.warn(`[WeatherEngine] City not configured: ${event.city}`);
+      continue;
+    }
+
+    // Get forecast for this city/date
+    const rawForecast = await getForecast(event.city, event.targetDate);
+    if (!rawForecast) {
+      console.warn(`[WeatherEngine] No forecast available for ${event.city} on ${event.targetDate}`);
+      continue;
+    }
+
+    // Apply calibration
+    const forecast = calibrateForecast(rawForecast) as CalibratedForecast;
+
+    // Calculate probabilities for all buckets
+    const buckets = event.markets.map(m => m.bucket);
+    const probabilities = calculateTemperatureProbabilities(
+      forecast.calibratedMax,
+      forecast.calibratedSigma,
+      cityConfig.unit,
+      buckets
+    );
+
+    // Evaluate each market for trading opportunities
+    for (let i = 0; i < event.markets.length; i++) {
+      const market = event.markets[i];
+      const forecastProbability = probabilities[i];
+
+      // Try W1 strategy (Oracle Arbitrage)
+      const w1Signal = evaluateW1(
+        market,
+        forecast,
+        forecastProbability,
+        event.city,
+        event.targetDate
+      );
+      if (w1Signal) signals.push(w1Signal);
+
+      // Try W2 strategy (Settlement Picking)
+      const w2Signal = evaluateW2(
+        market,
+        forecast,
+        forecastProbability,
+        event.city,
+        event.targetDate
+      );
+      if (w2Signal) signals.push(w2Signal);
+    }
+  }
+
+  console.log(`[WeatherEngine] Generated ${signals.length} trading signals`);
+  return signals;
+}
+
+/**
+ * Execute: Run risk checks and execute approved signals
+ */
+export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> {
+  console.log('[WeatherEngine] Executing trading signals...');
+  const trades: TradeRecord[] = [];
+
+  const portfolio = getPortfolioSnapshot();
+
+  for (const signal of signals) {
+    // Save signal to database
+    insertSignal(signal);
+
+    // Run risk checks
+    const riskCheck = checkRisk(signal);
+    if (!riskCheck.passed) {
+      console.log(`[WeatherEngine] Signal rejected: ${riskCheck.reason}`);
+      markSignalRejected(signal.signalId, riskCheck.reason || 'Unknown risk check failure');
+      continue;
+    }
+
+    // Calculate position size using Kelly criterion
+    const kellyResult = calculateKellySize({
+      edge: signal.edgeCents,
+      marketPrice: signal.marketNoPrice,
+      bankroll: portfolio.availableCapital,
+      kellyMultiplier: config.sizing.kellyMultiplier,
+      maxPositionPct: config.sizing.maxPositionPct,
+      minOrderSize: config.sizing.minOrderSize,
+    });
+
+    if (kellyResult.size === 0) {
+      console.log(`[WeatherEngine] Position size too small: ${kellyResult.limitReason}`);
+      markSignalRejected(signal.signalId, kellyResult.limitReason || 'Position size below minimum');
+      continue;
+    }
+
+    // Execute order
+    try {
+      let fillResult;
+
+      if (isSimulationMode()) {
+        // Simulation mode
+        fillResult = simulateOrder(signal.side, signal.marketNoPrice, kellyResult.size);
+        console.log(
+          `[WeatherEngine] [SIM] ${signal.strategy} ${signal.side} ${signal.city} ` +
+          `${signal.bucket.label} @ $${signal.marketNoPrice.toFixed(3)} ` +
+          `size=$${kellyResult.size.toFixed(2)} edge=${signal.edgeCents.toFixed(1)}¢`
+        );
+      } else {
+        // Live trading not yet implemented
+        throw new Error('Live trading not yet implemented');
+      }
+
+      // Create trade record
+      const tradeId = randomUUID();
+      const trade: TradeRecord = {
+        tradeId,
+        signalId: signal.signalId,
+        marketId: signal.marketId,
+        conditionId: undefined,
+        tokenId: undefined,
+        city: signal.city,
+        targetDate: signal.targetDate,
+        targetTemp: signal.bucket.low,
+        unit: signal.bucket.unit,
+        side: signal.side,
+        strategy: signal.strategy,
+        price: fillResult.price,
+        size: fillResult.size,
+        shares: fillResult.shares,
+        fee: fillResult.fee,
+        status: 'open',
+        pnl: 0,
+        forecastMax: signal.forecastMax,
+        forecastSigma: signal.forecastSigma,
+        forecastProbability: signal.forecastProbability,
+        edgeCents: signal.edgeCents,
+        confidence: signal.confidence,
+        dataSource: signal.dataSource,
+        createdAt: new Date().toISOString(),
+      };
+
+      insertTrade(trade);
+      trades.push(trade);
+
+      // Create position record
+      const positionId = randomUUID();
+      const position: Position = {
+        positionId,
+        marketId: signal.marketId,
+        city: signal.city,
+        targetDate: signal.targetDate,
+        targetTemp: signal.bucket.low,
+        side: signal.side,
+        strategy: signal.strategy,
+        shares: fillResult.shares,
+        avgEntryPrice: fillResult.price,
+        totalCost: fillResult.size + fillResult.fee,
+        status: 'open',
+        openedAt: new Date().toISOString(),
+        expiresAt: new Date(signal.targetDate + 'T12:00:00Z').toISOString(),
+      };
+
+      insertPosition(position);
+
+      // Mark signal as executed
+      markSignalExecuted(signal.signalId);
+
+    } catch (error) {
+      console.error(`[WeatherEngine] Failed to execute signal ${signal.signalId}:`, error);
+      markSignalRejected(signal.signalId, `Execution error: ${error}`);
+    }
+  }
+
+  console.log(`[WeatherEngine] Executed ${trades.length} trades`);
+  return trades;
+}
+
+/**
+ * Run one complete trading cycle: scan → evaluate → execute
+ */
+export async function runCycle(): Promise<void> {
+  console.log('[WeatherEngine] ===== Starting trading cycle =====');
+  const startTime = Date.now();
+
+  try {
+    // Step 1: Scan for weather events
+    const events = await scan();
+
+    // Step 2: Evaluate events and generate signals
+    const signals = await evaluate(events);
+
+    // Step 3: Execute approved signals
+    const trades = await execute(signals);
+
+    const duration = ((Date.now() - startTime) / 1000).toFixed(1);
+    console.log(
+      `[WeatherEngine] ===== Cycle complete in ${duration}s ` +
+      `(${events.length} events, ${signals.length} signals, ${trades.length} trades) =====`
+    );
+  } catch (error) {
+    console.error('[WeatherEngine] Cycle error:', error);
+  }
+}
+
+/**
+ * Start the trading engine with periodic scanning
+ */
+export function startEngine(): void {
+  if (engineRunning) {
+    console.log('[WeatherEngine] Engine already running');
+    return;
+  }
+
+  console.log(`[WeatherEngine] Starting engine (scan interval: ${config.scanIntervalMs / 1000}s)`);
+  engineRunning = true;
+
+  // Run first cycle immediately
+  runCycle();
+
+  // Schedule periodic cycles
+  scanInterval = setInterval(() => {
+    runCycle();
+  }, config.scanIntervalMs);
+}
+
+/**
+ * Stop the trading engine
+ */
+export function stopEngine(): void {
+  if (!engineRunning) {
+    console.log('[WeatherEngine] Engine not running');
+    return;
+  }
+
+  console.log('[WeatherEngine] Stopping engine');
+  engineRunning = false;
+
+  if (scanInterval) {
+    clearInterval(scanInterval);
+    scanInterval = null;
+  }
+}
+
+/**
+ * Check if engine is running
+ */
+export function isEngineRunning(): boolean {
+  return engineRunning;
+}
+
+// ============================================================
+// Strategy Evaluation Functions
+// ============================================================
+
+/**
+ * Evaluate W1 strategy (Oracle Arbitrage)
+ */
+function evaluateW1(
+  market: WeatherMarket,
+  forecast: CalibratedForecast,
+  forecastProbability: number,
+  city: string,
+  targetDate: string
+): TradingSignal | null {
+  const unit = market.bucket.unit;
+  const noPrice = market.noPrice;
+
+  // W1 criteria checks
+  const minNoPrice = unit === 'C' ? config.w1.minNoPriceC : config.w1.minNoPriceF;
+
+  // Check NO price range
+  if (noPrice < minNoPrice || noPrice > config.w1.maxNoPrice) {
+    return null;
+  }
+
+  // Calculate edge
+  const edgeCents = calculateEdge(forecastProbability, noPrice);
+
+  // Check minimum edge
+  if (edgeCents < config.w1.minEdgeCents) {
+    return null;
+  }
+
+  // Calculate confidence (based on forecast sigma and edge)
+  // Lower sigma and higher edge = higher confidence
+  const maxSigma = unit === 'C' ? config.risk.maxForecastSigmaC : config.risk.maxForecastSigmaF;
+  const sigmaConfidence = 1 - (forecast.calibratedSigma / maxSigma);
+  const edgeConfidence = Math.min(edgeCents / 10, 1); // Cap at 10 cents
+  const confidence = (sigmaConfidence * 0.6 + edgeConfidence * 0.4);
+
+  // Check minimum confidence
+  if (confidence < config.w1.minConfidence) {
+    return null;
+  }
+
+  // Calculate implied NO probability
+  const impliedNoProbability = noPrice;
+
+  // Calculate Kelly fraction for sizing (will be done later in execute)
+  const forecastImpliedNo = 1 - forecastProbability;
+  const kellyFraction = (edgeCents / 100) / (1 - noPrice);
+
+  // Generate signal
+  const signal: TradingSignal = {
+    signalId: randomUUID(),
+    marketId: market.marketId,
+    city,
+    targetDate,
+    bucket: market.bucket,
+    strategy: 'W1',
+    side: 'BUY_NO',
+    forecastMax: forecast.calibratedMax,
+    forecastSigma: forecast.calibratedSigma,
+    forecastProbability,
+    marketNoPrice: noPrice,
+    marketYesPrice: market.yesPrice,
+    impliedNoProbability,
+    edgeCents,
+    kellyFraction,
+    recommendedSize: 0, // Will be calculated in execute()
+    confidence,
+    dataSource: forecast.source,
+    createdAt: new Date().toISOString(),
+  };
+
+  return signal;
+}
+
+/**
+ * Evaluate W2 strategy (Settlement Picking)
+ */
+function evaluateW2(
+  market: WeatherMarket,
+  forecast: CalibratedForecast,
+  forecastProbability: number,
+  city: string,
+  targetDate: string
+): TradingSignal | null {
+  const unit = market.bucket.unit;
+  const noPrice = market.noPrice;
+
+  // W2 criteria checks
+  const noThreshold = unit === 'C' ? config.w2.noThresholdC : config.w2.noThresholdF;
+
+  // Check NO price is high enough
+  if (noPrice < noThreshold) {
+    return null;
+  }
+
+  // Check forecast probability is low (we think YES is unlikely)
+  if (forecastProbability > config.w2.maxForecastProbability) {
+    return null;
+  }
+
+  // Calculate distance from forecast to bucket
+  const bucket = market.bucket;
+  let distance: number;
+
+  if (bucket.type === 'single') {
+    distance = Math.abs(forecast.calibratedMax - bucket.low);
+  } else if (bucket.type === 'range') {
+    const mid = (bucket.low + bucket.high) / 2;
+    distance = Math.abs(forecast.calibratedMax - mid);
+  } else if (bucket.type === 'lower_bound') {
+    distance = Math.max(0, forecast.calibratedMax - bucket.high);
+  } else {
+    // upper_bound
+    distance = Math.max(0, bucket.low - forecast.calibratedMax);
+  }
+
+  // Check minimum distance
+  const minDistance = unit === 'C' ? config.w2.minDistanceC : config.w2.minDistanceF;
+  if (distance < minDistance) {
+    return null;
+  }
+
+  // Calculate hours before settlement
+  const settlementTime = new Date(targetDate + 'T12:00:00Z').getTime();
+  const now = Date.now();
+  const hoursBeforeSettlement = (settlementTime - now) / (1000 * 60 * 60);
+
+  // Check we're close to settlement (< 24h)
+  if (hoursBeforeSettlement > config.w2.maxHoursBeforeSettlement) {
+    return null;
+  }
+
+  // Calculate edge
+  const edgeCents = calculateEdge(forecastProbability, noPrice);
+
+  // Calculate confidence (higher distance and closer to settlement = higher confidence)
+  const maxDistance = unit === 'C' ? 10.0 : 18.0;
+  const distanceConfidence = Math.min(distance / maxDistance, 1);
+  const timeConfidence = 1 - (hoursBeforeSettlement / config.w2.maxHoursBeforeSettlement);
+  const confidence = distanceConfidence * 0.7 + timeConfidence * 0.3;
+
+  // Calculate Kelly fraction
+  const kellyFraction = (edgeCents / 100) / (1 - noPrice);
+
+  // Generate signal
+  const signal: TradingSignal = {
+    signalId: randomUUID(),
+    marketId: market.marketId,
+    city,
+    targetDate,
+    bucket: market.bucket,
+    strategy: 'W2',
+    side: 'BUY_NO',
+    forecastMax: forecast.calibratedMax,
+    forecastSigma: forecast.calibratedSigma,
+    forecastProbability,
+    marketNoPrice: noPrice,
+    marketYesPrice: market.yesPrice,
+    impliedNoProbability: noPrice,
+    edgeCents,
+    kellyFraction,
+    recommendedSize: 0, // Will be calculated in execute()
+    confidence,
+    dataSource: forecast.source,
+    createdAt: new Date().toISOString(),
+  };
+
+  return signal;
+}
+
+// ============================================================
+// Export
+// ============================================================
+
+export default {
+  scan,
+  evaluate,
+  execute,
+  runCycle,
+  startEngine,
+  stopEngine,
+  isEngineRunning,
+};

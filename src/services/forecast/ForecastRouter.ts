@@ -1,0 +1,117 @@
+// ============================================================
+// Forecast Router - Routes requests to appropriate weather API
+// ============================================================
+
+import { ForecastResult } from '../../types';
+import { CITIES } from '../../config/cities';
+import { config, getSigma } from '../../config';
+import * as NWSService from './NWSService';
+import * as OpenWeatherService from './OpenWeatherService';
+
+interface CachedForecast {
+  forecast: ForecastResult;
+  cachedAt: number;
+}
+
+// In-memory forecast cache
+const forecastCache = new Map<string, CachedForecast>();
+
+/**
+ * Get weather forecast for a city on a target date.
+ * Routes to appropriate service based on city config.
+ * Implements caching and fallback logic.
+ *
+ * @param cityName - City name (must match CITIES config)
+ * @param targetDate - Target date in YYYY-MM-DD format
+ * @returns ForecastResult or null if unable to fetch
+ */
+export async function getForecast(
+  cityName: string,
+  targetDate: string
+): Promise<ForecastResult | null> {
+  // Check cache first
+  const cacheKey = `${cityName}:${targetDate}`;
+  const cached = forecastCache.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAt < config.forecastRefreshMs) {
+    return cached.forecast;
+  }
+
+  // Get city config
+  const city = CITIES[cityName];
+  if (!city) {
+    console.warn(`[ForecastRouter] City not found: ${cityName}`);
+    return null;
+  }
+
+  let forecast: ForecastResult | null = null;
+
+  // Route based on primary source
+  if (city.primarySource === 'nws') {
+    // Try NWS first
+    forecast = await NWSService.fetchForecast(city, targetDate);
+
+    // Fallback to OpenWeather if NWS fails
+    if (!forecast) {
+      console.log(`[ForecastRouter] NWS failed for ${cityName}, trying OpenWeather fallback`);
+      forecast = await OpenWeatherService.fetchForecast(
+        city,
+        targetDate,
+        config.weather.openweatherApiKey
+      );
+    }
+  } else if (city.primarySource === 'openweather') {
+    // Use OpenWeather directly
+    forecast = await OpenWeatherService.fetchForecast(
+      city,
+      targetDate,
+      config.weather.openweatherApiKey
+    );
+  } else {
+    console.warn(`[ForecastRouter] Unsupported primary source: ${city.primarySource}`);
+    return null;
+  }
+
+  if (!forecast) {
+    console.warn(`[ForecastRouter] All forecast sources failed for ${cityName}`);
+    return null;
+  }
+
+  // Calculate hours before settlement
+  // Settlement is at noon UTC on endDate (which is typically targetDate)
+  const settlementTime = new Date(targetDate + 'T12:00:00Z').getTime();
+  const now = Date.now();
+  const hoursBeforeSettlement = Math.max(0, (settlementTime - now) / (1000 * 60 * 60));
+
+  // Set sigma based on forecast horizon
+  const sigma = getSigma(city.unit, hoursBeforeSettlement);
+
+  // Update forecast with calculated values
+  forecast.hoursBeforeSettlement = hoursBeforeSettlement;
+  forecast.sigma = sigma;
+
+  // Cache the result
+  forecastCache.set(cacheKey, {
+    forecast,
+    cachedAt: Date.now(),
+  });
+
+  return forecast;
+}
+
+/**
+ * Clear the forecast cache.
+ * Useful for testing or forcing fresh fetches.
+ */
+export function clearCache(): void {
+  forecastCache.clear();
+}
+
+/**
+ * Get cache statistics.
+ */
+export function getCacheStats(): { size: number; keys: string[] } {
+  return {
+    size: forecastCache.size,
+    keys: Array.from(forecastCache.keys()),
+  };
+}

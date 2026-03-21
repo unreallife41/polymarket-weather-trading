@@ -1,0 +1,371 @@
+// ============================================================
+// Express REST API Routes
+// Weather Trading System Dashboard API
+// ============================================================
+
+import express, { Request, Response } from 'express';
+import cors from 'cors';
+import {
+  getRecentSignals,
+  getTodayTrades,
+  getTradesByStrategy,
+  getOpenPositions,
+  getPortfolioSnapshot,
+  getPositionsByCity,
+  getDailyPnl,
+} from '../database';
+import { config } from '../config';
+import { CITIES } from '../config/cities';
+
+// System start time for uptime calculation
+const startTime = Date.now();
+
+/**
+ * Create and configure Express app with all API routes
+ */
+export function createApp(): express.Application {
+  const app = express();
+
+  // Middleware
+  app.use(cors());
+  app.use(express.json());
+
+  // ============================================================
+  // System Status
+  // ============================================================
+
+  /**
+   * GET /api/status
+   * System status including trading mode, uptime, and version
+   */
+  app.get('/api/status', (req: Request, res: Response) => {
+    try {
+      const uptimeMs = Date.now() - startTime;
+      const uptimeHours = Math.floor(uptimeMs / (1000 * 60 * 60));
+      const uptimeMinutes = Math.floor((uptimeMs % (1000 * 60 * 60)) / (1000 * 60));
+
+      res.json({
+        status: 'ok',
+        tradingMode: config.tradingMode,
+        uptime: `${uptimeHours}h ${uptimeMinutes}m`,
+        uptimeMs,
+        version: '1.0.0',
+        timestamp: new Date().toISOString(),
+        config: {
+          bankroll: config.bankroll,
+          scanIntervalMs: config.scanIntervalMs,
+          forecastRefreshMs: config.forecastRefreshMs,
+          scaleFactor: config.poly.scaleFactor,
+        },
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/status:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Portfolio
+  // ============================================================
+
+  /**
+   * GET /api/portfolio
+   * Current portfolio snapshot with capital, positions, and PnL
+   */
+  app.get('/api/portfolio', (req: Request, res: Response) => {
+    try {
+      const snapshot = getPortfolioSnapshot();
+      res.json({
+        success: true,
+        data: snapshot,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/portfolio:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Signals
+  // ============================================================
+
+  /**
+   * GET /api/signals
+   * Recent trading signals with optional limit parameter
+   */
+  app.get('/api/signals', (req: Request, res: Response) => {
+    try {
+      const limit = parseInt(req.query.limit as string) || 50;
+      const signals = getRecentSignals(limit);
+
+      res.json({
+        success: true,
+        count: signals.length,
+        data: signals,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/signals:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Trades
+  // ============================================================
+
+  /**
+   * GET /api/trades
+   * All trades from today
+   */
+  app.get('/api/trades', (req: Request, res: Response) => {
+    try {
+      const trades = getTodayTrades();
+
+      res.json({
+        success: true,
+        count: trades.length,
+        data: trades,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/trades:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  /**
+   * GET /api/trades/:strategy
+   * Trades filtered by strategy (W1, W2, W3)
+   */
+  app.get('/api/trades/:strategy', (req: Request, res: Response) => {
+    try {
+      const strategy = (req.params.strategy as string).toUpperCase();
+
+      if (!['W1', 'W2', 'W3'].includes(strategy)) {
+        return res.status(400).json({
+          error: 'Invalid strategy. Must be W1, W2, or W3'
+        });
+      }
+
+      const trades = getTradesByStrategy(strategy);
+
+      res.json({
+        success: true,
+        strategy,
+        count: trades.length,
+        data: trades,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/trades/:strategy:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Positions
+  // ============================================================
+
+  /**
+   * GET /api/positions
+   * All open positions
+   */
+  app.get('/api/positions', (req: Request, res: Response) => {
+    try {
+      const positions = getOpenPositions();
+
+      res.json({
+        success: true,
+        count: positions.length,
+        data: positions,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/positions:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  /**
+   * GET /api/positions/:city
+   * Positions filtered by city name
+   */
+  app.get('/api/positions/:city', (req: Request, res: Response) => {
+    try {
+      const city = req.params.city as string;
+
+      // Validate city exists in config
+      if (!(city in CITIES)) {
+        return res.status(400).json({
+          error: `Invalid city: ${city}. Check /api/cities for valid options.`
+        });
+      }
+
+      const positions = getPositionsByCity(city);
+
+      res.json({
+        success: true,
+        city,
+        count: positions.length,
+        data: positions,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/positions/:city:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Risk
+  // ============================================================
+
+  /**
+   * GET /api/risk
+   * Risk summary and exposure metrics
+   */
+  app.get('/api/risk', (req: Request, res: Response) => {
+    try {
+      // Get current positions and portfolio
+      const positions = getOpenPositions();
+      const portfolio = getPortfolioSnapshot();
+
+      // Calculate exposure metrics
+      const totalExposure = positions.reduce((sum, pos) => sum + pos.totalCost, 0);
+      const cityExposure: Record<string, number> = {};
+
+      positions.forEach(pos => {
+        cityExposure[pos.city] = (cityExposure[pos.city] || 0) + pos.totalCost;
+      });
+
+      // Calculate daily loss
+      const todayPnl = getDailyPnl();
+
+      // Build risk summary
+      const riskSummary = {
+        totalExposure,
+        maxTotalExposure: config.risk.maxTotalExposure,
+        exposureUtilization: totalExposure / config.risk.maxTotalExposure,
+        dailyPnl: todayPnl,
+        maxDailyLoss: config.risk.maxDailyLoss,
+        openPositions: positions.length,
+        maxConcurrentPositions: config.risk.maxConcurrentPositions,
+        positionUtilization: positions.length / config.risk.maxConcurrentPositions,
+        cityExposure,
+        maxCityExposure: config.risk.maxCityExposure,
+        checks: {
+          totalExposure: totalExposure <= config.risk.maxTotalExposure,
+          dailyLoss: todayPnl >= -config.risk.maxDailyLoss,
+          positionCount: positions.length <= config.risk.maxConcurrentPositions,
+          cityLimits: Object.values(cityExposure).every(exp => exp <= config.risk.maxCityExposure),
+        },
+        status: 'ok',
+      };
+
+      // Set overall status
+      const allChecksPassed = Object.values(riskSummary.checks).every(check => check);
+      riskSummary.status = allChecksPassed ? 'ok' : 'warning';
+
+      res.json({
+        success: true,
+        data: riskSummary,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/risk:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Cities
+  // ============================================================
+
+  /**
+   * GET /api/cities
+   * List of all configured cities
+   */
+  app.get('/api/cities', (req: Request, res: Response) => {
+    try {
+      const cityList = Object.entries(CITIES).map(([name, config]) => ({
+        name,
+        icao: config.icao,
+        lat: config.lat,
+        lon: config.lon,
+        tz: config.tz,
+        unit: config.unit,
+        region: config.region,
+        primarySource: config.primarySource,
+        backupSource: config.backupSource,
+      }));
+
+      res.json({
+        success: true,
+        count: cityList.length,
+        data: cityList,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/cities:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // PnL
+  // ============================================================
+
+  /**
+   * GET /api/pnl
+   * Daily PnL with optional date parameter (YYYY-MM-DD)
+   */
+  app.get('/api/pnl', (req: Request, res: Response) => {
+    try {
+      const date = req.query.date as string;
+      const pnl = getDailyPnl(date);
+
+      res.json({
+        success: true,
+        date: date || new Date().toISOString().split('T')[0],
+        pnl,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /api/pnl:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Health Check
+  // ============================================================
+
+  /**
+   * GET /health
+   * Basic health check endpoint
+   */
+  app.get('/health', (req: Request, res: Response) => {
+    try {
+      res.json({
+        status: 'healthy',
+        service: 'polymarket-weather-trading',
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[API] Error in /health:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // 404 Handler
+  // ============================================================
+
+  app.use((req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint not found' });
+  });
+
+  return app;
+}
