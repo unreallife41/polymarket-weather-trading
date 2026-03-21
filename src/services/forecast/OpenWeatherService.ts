@@ -26,13 +26,18 @@ interface OWMForecastResponse {
  *
  * Finds the maximum temperature across all 3-hour periods on the target date.
  */
+let apiKeyWarnedOnce = false;
+
 export async function fetchForecast(
   city: CityConfig,
   targetDate: string,
   apiKey: string
 ): Promise<ForecastResult | null> {
   if (!apiKey) {
-    logger.warn('[OpenWeather] API key not configured');
+    if (!apiKeyWarnedOnce) {
+      logger.warn('[owm][config] API key not configured - international city forecasts unavailable');
+      apiKeyWarnedOnce = true;
+    }
     return null;
   }
 

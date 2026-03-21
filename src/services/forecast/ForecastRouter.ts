@@ -74,7 +74,7 @@ export async function getForecast(
   }
 
   if (!forecast) {
-    logger.warn('[ForecastRouter] All forecast sources failed', { city: cityName });
+    logger.debug('[forecast][miss] No forecast available', { city: cityName, source: city.primarySource });
     return null;
   }
 

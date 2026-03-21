@@ -63,7 +63,20 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
   logger.info('[WeatherEngine] Evaluating events for trading opportunities...');
   const signals: TradingSignal[] = [];
 
+  // Pre-filter: skip events whose settlement time has already passed
+  const now = Date.now();
+  const minHoursBeforeSettlement = config.risk.minHoursBeforeSettlement || 3;
+  let skippedSettled = 0;
+
   for (const event of events) {
+    // Check if event has already settled or is too close
+    const settlementTime = new Date(event.targetDate + 'T12:00:00Z').getTime();
+    const hoursRemaining = (settlementTime - now) / (1000 * 60 * 60);
+    if (hoursRemaining < minHoursBeforeSettlement) {
+      skippedSettled++;
+      continue;
+    }
+
     // Get city config
     const cityConfig = CITIES[event.city];
     if (!cityConfig) {
@@ -74,7 +87,7 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
     // Get forecast for this city/date
     const rawForecast = await getForecast(event.city, event.targetDate);
     if (!rawForecast) {
-      logger.warn('[WeatherEngine] No forecast available', { city: event.city, targetDate: event.targetDate });
+      logger.debug('[evaluate][skip] No forecast available', { city: event.city, targetDate: event.targetDate });
       continue;
     }
 
@@ -115,6 +128,13 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
       );
       if (w2Signal) signals.push(w2Signal);
     }
+  }
+
+  if (skippedSettled > 0) {
+    logger.info('[evaluate][filter] Skipped past-settlement events', {
+      skipped: skippedSettled, evaluated: events.length - skippedSettled,
+      minHoursRequired: minHoursBeforeSettlement,
+    });
   }
 
   logger.info('[WeatherEngine] Generated trading signals', { count: signals.length });
