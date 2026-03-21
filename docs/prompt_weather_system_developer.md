@@ -912,10 +912,121 @@ export const RISK_RULES = {
 ## 自动提交规则
 
 - 每次代码更新都需要commit并push到GitHub
-- GitHub仓库由用户提供(等待新repo创建)
+- GitHub仓库: https://github.com/unreallife41/polymarket-weather-trading
 - commit message使用英文，格式: `[phase] description`
 - 示例: `[phase1] add NWS forecast service and city coordinates`
 
 ---
 
-*本提示词由天气策略分析师基于以下材料编写: 25+份历史策略报告、X社区10+帖子深度分析、Moltbook社区量化交易者实证数据(708预报对/61仓位)、wethr.net结算规则文档、Oracle系统架构分析、16个天气数据源API评估。*
+## 重要勘误 -- 基于工程师API实测 (2026-03-21)
+
+> **以下修正基于工程师实际API数据验证,优先级高于上文原始设计。**
+> **详见**: `docs/STRATEGY_ALIGNMENT_20260321.md` (工程师问题) + `docs/strategy_alignment_response_20260321.md` (策略师回复)
+
+### 勘误1: 华氏城市使用2°F区间Bucket (非单度)
+
+**原文假设**: 每个市场对应单个整数温度 (如 "NYC最高温72°F?")
+**实际数据**: 美国城市使用2°F区间 (如 "NYC 56-57°F"), 国际城市使用1°C单度
+
+**影响**:
+- 概率计算必须区分两种模式:
+  ```
+  摄氏(1°C): P(N) = Phi((N+0.5-mu)/sigma) - Phi((N-0.5-mu)/sigma)
+  华氏(2°F): P(N,N+1) = Phi((N+1.5-mu)/sigma) - Phi((N-0.5-mu)/sigma)
+  边界: P(N or below) = Phi((N+0.5-mu)/sigma)
+        P(N or higher) = 1 - Phi((N-0.5-mu)/sigma)
+  ```
+- W2 NO入场阈值需按单位区分:
+  - 摄氏城市: NO >= 0.85
+  - 华氏城市: NO >= 0.78 (2°F bucket概率更高, NO天然更低)
+- 市场标题解析正则需支持4种格式 (建议改用slug解析)
+
+### 勘误2: 城市池是动态的 (35个, 非15个)
+
+**原文假设**: 15+城市 (硬编码列表)
+**实际数据**: 35个城市, 且每天可能变化
+
+**影响**:
+- 系统必须**自动发现**市场, 不能硬编码城市列表
+- cities.ts作为配置参考, 但市场发现基于API实时扫描
+- 新城市首次出现时: 尝试自动匹配ICAO → 成功则交易 → 失败则仅记录
+
+**新增17个城市ICAO已在** `docs/strategy_alignment_response_20260321.md` **中提供**
+
+### 勘误3: 最低下单量$5 (非$1)
+
+**原文假设**: $1最低
+**实际数据**: CLOB API min_order_size = $5 USDC
+
+**影响**:
+- `MIN_ORDER_SIZE` 改为 5
+- Kelly计算结果 < $5 时, 要么跳过要么固定$5
+
+### 勘误4: 使用Event Slug解析 (非Question正则)
+
+**原文假设**: 用question文本正则匹配
+**工程师建议**: 用event slug + market slug解析(更稳定)
+
+```
+Event slug: highest-temperature-in-{city}-on-{month}-{day}-{year}
+Market slug: ...-{N}c | ...-{N}corbelow | ...-{N}corhigher | ...-{N}-{M}f | ...-{N}forbelow | ...-{N}forhigher
+```
+
+### 勘误5: 结算时间 endDate = 12:00 UTC
+
+市场在目标日期12:00 UTC停止交易。最后交易窗口是目标日上午(美东8:00AM)。
+
+### 勘误6: 修正后的完整策略参数
+
+```typescript
+export const WEATHER_STRATEGY = {
+  SCAN_INTERVAL_MS: 5 * 60_000,
+  FORECAST_REFRESH_MS: 30 * 60_000,
+
+  W1: {
+    MIN_EDGE_CENTS: 3,          // 统一
+    MIN_NO_PRICE_C: 0.80,      // 摄氏
+    MIN_NO_PRICE_F: 0.72,      // 华氏(2°F bucket)
+    MAX_NO_PRICE: 0.98,
+    MIN_CONFIDENCE: 0.70,
+  },
+
+  W2: {
+    NO_THRESHOLD_C: 0.85,      // 摄氏
+    NO_THRESHOLD_F: 0.78,      // 华氏(下调7c)
+    MAX_FORECAST_PROBABILITY: 0.05,
+    MIN_DISTANCE_C: 3.0,       // °C
+    MIN_DISTANCE_F: 5.0,       // °F
+  },
+
+  SIZING: {
+    KELLY_MULTIPLIER: 0.25,
+    MAX_POSITION_PCT: 0.025,
+    MIN_ORDER_SIZE: 5,          // **$5 (非$1)**
+  },
+
+  RISK: {
+    MAX_TOTAL_EXPOSURE: 2000,
+    MAX_DAILY_LOSS: 200,
+    MAX_CONCURRENT_POSITIONS: 25,  // 提升(35城市)
+    MAX_CITY_EXPOSURE: 500,
+    MAX_FORECAST_SIGMA_C: 4.0,
+    MAX_FORECAST_SIGMA_F: 7.0,
+    MIN_BOUNDARY_DISTANCE_C: 1.0,
+    MIN_BOUNDARY_DISTANCE_F: 2.0,
+    MIN_CALIBRATION_SAMPLES: 7,
+    MIN_CALIBRATION_SAMPLES_SEOUL: 14,
+    MAX_CALIBRATION_MAE_C: 3.0,
+    MAX_CALIBRATION_MAE_F: 5.0,
+  },
+
+  DEFAULT_SIGMA: {
+    C: { '6h': 1.4, '12h': 2.0, '24h': 2.5, '48h': 3.3 },
+    F: { '6h': 2.5, '12h': 3.5, '24h': 4.5, '48h': 6.0 },
+  },
+};
+```
+
+---
+
+*本提示词由天气策略分析师编写并经工程师API实测验证修正。基于: 25+份历史策略报告、X社区10+帖子深度分析、Moltbook社区量化交易者实证数据(708预报对/61仓位)、wethr.net结算规则文档、Oracle系统架构分析、16个天气数据源API评估、工程师Gamma+CLOB实测(35城市/1925市场)。*
