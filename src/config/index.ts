@@ -52,16 +52,16 @@ export const config = {
     minOrderSize: parseFloat(process.env.MIN_ORDER_SIZE || '1'),
   },
 
-  // Risk management
+  // Risk management (key limits configurable via env)
   risk: {
-    maxTotalExposure: 2000,
-    maxDailyLoss: 200,
-    maxConcurrentPositions: 25,
-    maxCityExposure: 500,
+    maxTotalExposure: parseFloat(process.env.MAX_TOTAL_EXPOSURE || '2000'),
+    maxDailyLoss: parseFloat(process.env.MAX_DAILY_LOSS || '200'),
+    maxConcurrentPositions: parseInt(process.env.MAX_CONCURRENT_POSITIONS || '25', 10),
+    maxCityExposure: parseFloat(process.env.MAX_CITY_EXPOSURE || '500'),
     maxCityConsecutiveLosses: 3,
     maxForecastSigmaC: 4.0,
     maxForecastSigmaF: 7.0,
-    minHoursBeforeSettlement: 3,
+    minHoursBeforeSettlement: parseInt(process.env.MIN_HOURS_BEFORE_SETTLEMENT || '3', 10),
     minBoundaryDistanceC: 1.0,
     minBoundaryDistanceF: 2.0,
     minCalibrationSamples: 7,
