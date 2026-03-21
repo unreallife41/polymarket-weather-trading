@@ -11,6 +11,7 @@ import {
   TempUnit,
 } from '../types';
 import { config } from '../config';
+import logger from '../utils/logger';
 import {
   getOpenPositions,
   getPositionsByCity,
@@ -51,6 +52,9 @@ export function checkRisk(signal: TradingSignal): RiskCheck {
   if (!calibrationCheck.passed) return calibrationCheck;
 
   // All checks passed
+  logger.info('[risk][pass] All 5 layers passed', {
+    strategy: signal.strategy, city: signal.city, bucket: signal.bucket.label,
+  });
   return { passed: true };
 }
 

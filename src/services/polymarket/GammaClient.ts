@@ -40,10 +40,12 @@ interface GammaMarket {
 export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
   try {
     const url = `${config.gammaApiUrl}/events?active=true&closed=false&limit=200`;
+    const t0 = Date.now();
     const response = await fetch(url);
+    const latencyMs = Date.now() - t0;
 
     if (!response.ok) {
-      logger.error('[Gamma] API request failed', { status: response.status });
+      logger.error('[gamma][error] API request failed', { status: response.status, latencyMs });
       return [];
     }
 
@@ -51,17 +53,27 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
 
     // Filter and parse weather events
     const weatherEvents: WeatherEvent[] = [];
+    let slugMatchCount = 0;
+    let parseFailCount = 0;
+    let cityMissCount = 0;
+    let marketParseFailCount = 0;
 
     for (const event of events) {
       if (!event.slug.startsWith('highest-temperature-in-')) continue;
+      slugMatchCount++;
 
       const parsedEvent = parseEventSlug(event.slug);
-      if (!parsedEvent) continue;
+      if (!parsedEvent) {
+        parseFailCount++;
+        logger.debug('[gamma][parse] Failed to parse event slug', { slug: event.slug });
+        continue;
+      }
 
       const { city: citySlug, date: targetDate } = parsedEvent;
       const cityConfig = getCityFromSlug(citySlug);
       if (!cityConfig) {
-        logger.warn('[Gamma] City not configured', { citySlug, eventSlug: event.slug });
+        cityMissCount++;
+        logger.debug('[gamma][skip] City not configured', { citySlug, eventSlug: event.slug });
         continue;
       }
 
@@ -69,11 +81,14 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
       const markets: WeatherMarket[] = [];
       let totalVolume = 0;
       let totalLiquidity = 0;
+      let eventMarketFails = 0;
 
       for (const market of event.markets) {
         const bucket = parseMarketSlug(market.slug, citySlug);
         if (!bucket) {
-          logger.warn('[Gamma] Failed to parse market slug', { slug: market.slug });
+          eventMarketFails++;
+          marketParseFailCount++;
+          logger.debug('[gamma][parse] Failed to parse market slug', { slug: market.slug, city: citySlug });
           continue;
         }
 
@@ -83,7 +98,8 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
           const pricesArray = JSON.parse(market.outcomePrices);
           outcomePrices = pricesArray.map((p: string) => parseFloat(p));
         } catch (err) {
-          logger.warn('[Gamma] Failed to parse outcome prices', { slug: market.slug });
+          marketParseFailCount++;
+          logger.warn('[gamma][parse] Failed to parse outcome prices', { slug: market.slug });
           continue;
         }
 
@@ -92,7 +108,8 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
         try {
           tokenIds = JSON.parse(market.clobTokenIds);
         } catch (err) {
-          logger.warn('[Gamma] Failed to parse token IDs', { slug: market.slug });
+          marketParseFailCount++;
+          logger.warn('[gamma][parse] Failed to parse token IDs', { slug: market.slug });
           continue;
         }
 
@@ -122,6 +139,17 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
 
       if (markets.length === 0) continue;
 
+      // Log per-event market summary for analyst
+      const noPrices = markets.map(m => m.noPrice);
+      const avgNo = noPrices.reduce((a, b) => a + b, 0) / noPrices.length;
+      logger.debug('[gamma][event] Parsed event', {
+        city: cityConfig.name, targetDate, unit: cityConfig.unit,
+        markets: markets.length, failedMarkets: eventMarketFails,
+        volume: totalVolume.toFixed(0), liquidity: totalLiquidity.toFixed(0),
+        avgNoPrice: avgNo.toFixed(3),
+        noPriceRange: `${Math.min(...noPrices).toFixed(3)}-${Math.max(...noPrices).toFixed(3)}`,
+      });
+
       const weatherEvent: WeatherEvent = {
         eventId: event.id,
         slug: event.slug,
@@ -137,10 +165,20 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
       weatherEvents.push(weatherEvent);
     }
 
-    logger.info('[Gamma] Discovered weather events', { count: weatherEvents.length });
+    const totalMarkets = weatherEvents.reduce((sum, e) => sum + e.markets.length, 0);
+    const totalVol = weatherEvents.reduce((sum, e) => sum + e.totalVolume, 0);
+    const totalLiq = weatherEvents.reduce((sum, e) => sum + e.totalLiquidity, 0);
+    logger.info('[gamma][discovery] Scan complete', {
+      totalApiEvents: events.length, slugMatches: slugMatchCount,
+      weatherEvents: weatherEvents.length, totalMarkets,
+      parseFailures: parseFailCount, cityMisses: cityMissCount,
+      marketParseFailures: marketParseFailCount,
+      totalVolume: totalVol.toFixed(0), totalLiquidity: totalLiq.toFixed(0),
+      latencyMs,
+    });
     return weatherEvents;
   } catch (error) {
-    logger.error('[Gamma] Error discovering weather events', { error: (error as Error).message });
+    logger.error('[gamma][error] Exception during discovery', { error: (error as Error).message });
     return [];
   }
 }

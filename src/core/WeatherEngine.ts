@@ -137,7 +137,10 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     // Run risk checks
     const riskCheck = checkRisk(signal);
     if (!riskCheck.passed) {
-      logger.info('[WeatherEngine] Signal rejected', { reason: riskCheck.reason });
+      logger.info('[risk][reject] Signal failed risk check', {
+        signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
+        city: signal.city, bucket: signal.bucket.label, reason: riskCheck.reason,
+      });
       markSignalRejected(signal.signalId, riskCheck.reason || 'Unknown risk check failure');
       continue;
     }
@@ -153,7 +156,12 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     });
 
     if (kellyResult.size === 0) {
-      logger.info('[WeatherEngine] Position size too small', { reason: kellyResult.limitReason });
+      logger.info('[kelly][reject] Position size below minimum', {
+        signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
+        city: signal.city, reason: kellyResult.limitReason,
+        kellyFraction: kellyResult.kellyFraction.toFixed(4),
+        bankroll: portfolio.availableCapital.toFixed(2),
+      });
       markSignalRejected(signal.signalId, kellyResult.limitReason || 'Position size below minimum');
       continue;
     }
@@ -165,14 +173,15 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       if (isSimulationMode()) {
         // Simulation mode
         fillResult = simulateOrder(signal.side, signal.marketNoPrice, kellyResult.size);
-        logger.info('[WeatherEngine] [SIM] Trade executed', {
-          strategy: signal.strategy,
-          side: signal.side,
-          city: signal.city,
-          bucket: signal.bucket.label,
-          price: signal.marketNoPrice.toFixed(3),
-          size: kellyResult.size.toFixed(2),
-          edge: signal.edgeCents.toFixed(1)
+        logger.info('[trade][execute] Order filled', {
+          mode: 'simulation', strategy: signal.strategy, side: signal.side,
+          city: signal.city, targetDate: signal.targetDate, bucket: signal.bucket.label,
+          price: fillResult.price.toFixed(3), size: fillResult.size.toFixed(2),
+          shares: fillResult.shares.toFixed(2), fee: fillResult.fee.toFixed(3),
+          edgeCents: signal.edgeCents.toFixed(2), confidence: signal.confidence.toFixed(3),
+          kellyFraction: kellyResult.kellyFraction.toFixed(4),
+          forecastMax: signal.forecastMax.toFixed(1), sigma: signal.forecastSigma.toFixed(2),
+          source: signal.dataSource,
         });
       } else {
         // Live trading not yet implemented
@@ -262,11 +271,13 @@ export async function runCycle(): Promise<void> {
     const trades = await execute(signals);
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
-    logger.info('[WeatherEngine] ===== Cycle complete =====', {
-      durationSeconds: duration,
-      events: events.length,
-      signals: signals.length,
-      trades: trades.length
+    const snapshot = getPortfolioSnapshot();
+    const positions = getOpenPositions();
+    logger.info('[cycle][summary] Cycle complete', {
+      durationSeconds: duration, events: events.length, signals: signals.length, trades: trades.length,
+      openPositions: positions.length, capital: snapshot.totalCapital.toFixed(2),
+      deployed: snapshot.deployedCapital.toFixed(2), available: snapshot.availableCapital.toFixed(2),
+      totalPnl: snapshot.totalPnl.toFixed(2), winRate: snapshot.winRate.toFixed(1),
     });
   } catch (error) {
     logger.error('[WeatherEngine] Cycle error', { error: (error as Error).message });
@@ -338,9 +349,11 @@ function evaluateW1(
 
   // W1 criteria checks
   const minNoPrice = unit === 'C' ? config.w1.minNoPriceC : config.w1.minNoPriceF;
+  const ctx = { strategy: 'W1', city, bucket: market.bucket.label, noPrice: noPrice.toFixed(3) };
 
   // Check NO price range
   if (noPrice < minNoPrice || noPrice > config.w1.maxNoPrice) {
+    logger.debug('[w1][skip] NO price out of range', { ...ctx, minNoPrice, maxNoPrice: config.w1.maxNoPrice });
     return null;
   }
 
@@ -349,20 +362,27 @@ function evaluateW1(
 
   // Check minimum edge
   if (edgeCents < config.w1.minEdgeCents) {
+    logger.debug('[w1][skip] Edge too low', { ...ctx, edgeCents: edgeCents.toFixed(2), minEdge: config.w1.minEdgeCents, forecastProb: forecastProbability.toFixed(4) });
     return null;
   }
 
   // Calculate confidence (based on forecast sigma and edge)
-  // Lower sigma and higher edge = higher confidence
   const maxSigma = unit === 'C' ? config.risk.maxForecastSigmaC : config.risk.maxForecastSigmaF;
   const sigmaConfidence = 1 - (forecast.calibratedSigma / maxSigma);
-  const edgeConfidence = Math.min(edgeCents / 10, 1); // Cap at 10 cents
+  const edgeConfidence = Math.min(edgeCents / 10, 1);
   const confidence = (sigmaConfidence * 0.6 + edgeConfidence * 0.4);
 
   // Check minimum confidence
   if (confidence < config.w1.minConfidence) {
+    logger.debug('[w1][skip] Confidence too low', { ...ctx, confidence: confidence.toFixed(3), minConfidence: config.w1.minConfidence, sigma: forecast.calibratedSigma.toFixed(2), edgeCents: edgeCents.toFixed(2) });
     return null;
   }
+
+  logger.info('[w1][signal] Signal generated', {
+    ...ctx, targetDate, edgeCents: edgeCents.toFixed(2), confidence: confidence.toFixed(3),
+    forecastMax: forecast.calibratedMax.toFixed(1), sigma: forecast.calibratedSigma.toFixed(2),
+    forecastProb: forecastProbability.toFixed(4), source: forecast.source,
+  });
 
   // Calculate implied NO probability
   const impliedNoProbability = noPrice;
@@ -412,14 +432,17 @@ function evaluateW2(
 
   // W2 criteria checks
   const noThreshold = unit === 'C' ? config.w2.noThresholdC : config.w2.noThresholdF;
+  const ctx = { strategy: 'W2', city, bucket: market.bucket.label, noPrice: noPrice.toFixed(3) };
 
   // Check NO price is high enough
   if (noPrice < noThreshold) {
+    logger.debug('[w2][skip] NO price below threshold', { ...ctx, noThreshold });
     return null;
   }
 
   // Check forecast probability is low (we think YES is unlikely)
   if (forecastProbability > config.w2.maxForecastProbability) {
+    logger.debug('[w2][skip] Forecast prob too high', { ...ctx, forecastProb: forecastProbability.toFixed(4), maxProb: config.w2.maxForecastProbability });
     return null;
   }
 
@@ -435,13 +458,13 @@ function evaluateW2(
   } else if (bucket.type === 'lower_bound') {
     distance = Math.max(0, forecast.calibratedMax - bucket.high);
   } else {
-    // upper_bound
     distance = Math.max(0, bucket.low - forecast.calibratedMax);
   }
 
   // Check minimum distance
   const minDistance = unit === 'C' ? config.w2.minDistanceC : config.w2.minDistanceF;
   if (distance < minDistance) {
+    logger.debug('[w2][skip] Too close to forecast', { ...ctx, distance: distance.toFixed(1), minDistance, forecastMax: forecast.calibratedMax.toFixed(1) });
     return null;
   }
 
@@ -452,17 +475,25 @@ function evaluateW2(
 
   // Check we're close to settlement (< 24h)
   if (hoursBeforeSettlement > config.w2.maxHoursBeforeSettlement) {
+    logger.debug('[w2][skip] Too far from settlement', { ...ctx, hoursBeforeSettlement: hoursBeforeSettlement.toFixed(1), maxHours: config.w2.maxHoursBeforeSettlement });
     return null;
   }
 
   // Calculate edge
   const edgeCents = calculateEdge(forecastProbability, noPrice);
 
-  // Calculate confidence (higher distance and closer to settlement = higher confidence)
+  // Calculate confidence
   const maxDistance = unit === 'C' ? 10.0 : 18.0;
   const distanceConfidence = Math.min(distance / maxDistance, 1);
   const timeConfidence = 1 - (hoursBeforeSettlement / config.w2.maxHoursBeforeSettlement);
   const confidence = distanceConfidence * 0.7 + timeConfidence * 0.3;
+
+  logger.info('[w2][signal] Signal generated', {
+    ...ctx, targetDate, edgeCents: edgeCents.toFixed(2), confidence: confidence.toFixed(3),
+    distance: distance.toFixed(1), hoursBeforeSettlement: hoursBeforeSettlement.toFixed(1),
+    forecastMax: forecast.calibratedMax.toFixed(1), forecastProb: forecastProbability.toFixed(4),
+    source: forecast.source,
+  });
 
   // Calculate Kelly fraction
   const kellyFraction = (edgeCents / 100) / (1 - noPrice);

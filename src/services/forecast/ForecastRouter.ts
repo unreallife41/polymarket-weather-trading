@@ -34,6 +34,7 @@ export async function getForecast(
   const cacheKey = `${cityName}:${targetDate}`;
   const cached = forecastCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < config.forecastRefreshMs) {
+    logger.debug('[forecast][cache] Cache hit', { city: cityName, targetDate, ageMs: Date.now() - cached.cachedAt });
     return cached.forecast;
   }
 
@@ -94,6 +95,13 @@ export async function getForecast(
   forecastCache.set(cacheKey, {
     forecast,
     cachedAt: Date.now(),
+  });
+
+  logger.info('[forecast][fetch] Forecast acquired', {
+    city: cityName, targetDate, source: forecast.source,
+    forecastMax: forecast.forecastMax.toFixed(1), unit: city.unit,
+    sigma: sigma.toFixed(2), hoursToSettlement: hoursBeforeSettlement.toFixed(1),
+    cacheSize: forecastCache.size,
   });
 
   return forecast;

@@ -62,6 +62,21 @@ export async function getOrderBook(tokenId: string): Promise<OrderBook | null> {
       lastTradePrice = asks[0].price;
     }
 
+    const bidDepth = bids.reduce((sum, b) => sum + b.size, 0);
+    const askDepth = asks.reduce((sum, a) => sum + a.size, 0);
+    const spread = (bids.length > 0 && asks.length > 0)
+      ? (asks[0].price - bids[0].price) : null;
+
+    logger.debug('[clob][book] Order book fetched', {
+      tokenId: tokenId.slice(0, 12) + '...',
+      bidLevels: bids.length, askLevels: asks.length,
+      bestBid: bids.length > 0 ? bids[0].price.toFixed(3) : 'none',
+      bestAsk: asks.length > 0 ? asks[0].price.toFixed(3) : 'none',
+      spread: spread !== null ? spread.toFixed(3) : 'n/a',
+      bidDepth: bidDepth.toFixed(2), askDepth: askDepth.toFixed(2),
+      mid: lastTradePrice.toFixed(3),
+    });
+
     const orderBook: OrderBook = {
       market: data.market,
       assetId: data.asset_id,
@@ -124,6 +139,12 @@ export function simulateOrder(
 
   // Polymarket fee: ~2% on notional (simplified)
   const fee = cost * 0.02;
+
+  logger.debug('[clob][sim] Order simulated', {
+    side, price: price.toFixed(3), size: cost.toFixed(2),
+    shares: shares.toFixed(2), fee: fee.toFixed(3),
+    effectivePrice: (cost / shares).toFixed(4),
+  });
 
   return {
     price,
