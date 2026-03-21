@@ -5,6 +5,7 @@
 
 import express, { Request, Response } from 'express';
 import cors from 'cors';
+import path from 'path';
 import logger, { listLogFiles, readLogFile, searchLogFile } from '../utils/logger';
 import {
   getRecentSignals,
@@ -421,11 +422,18 @@ export function createApp(): express.Application {
   });
 
   // ============================================================
-  // 404 Handler
+  // Dashboard Static Files (production)
   // ============================================================
 
-  app.use((req: Request, res: Response) => {
-    res.status(404).json({ error: 'Endpoint not found' });
+  const dashboardPath = path.resolve(__dirname, '../../dashboard/dist');
+  app.use(express.static(dashboardPath));
+
+  // SPA fallback: non-API routes serve index.html
+  app.get('*', (req: Request, res: Response) => {
+    if (req.path.startsWith('/api/')) {
+      return res.status(404).json({ error: 'Endpoint not found' });
+    }
+    res.sendFile(path.join(dashboardPath, 'index.html'));
   });
 
   return app;
