@@ -105,6 +105,22 @@ function runMigrations(database: any): void {
   if (!hasColumn('positions', 'price_updated_at')) {
     database.exec('ALTER TABLE positions ADD COLUMN price_updated_at TEXT');
   }
+
+  // Migration: add bucket_label to trades (added in settlement/bucket support)
+  if (!hasColumn('trades', 'bucket_label')) {
+    database.exec('ALTER TABLE trades ADD COLUMN bucket_label TEXT');
+    logger.info('[Database] Migration: added bucket_label to trades');
+  }
+  // Migration: add unit to trades (added in multi-unit support)
+  if (!hasColumn('trades', 'unit')) {
+    database.exec("ALTER TABLE trades ADD COLUMN unit TEXT DEFAULT 'F'");
+    logger.info('[Database] Migration: added unit to trades');
+  }
+  // Migration: add bucket_label to positions (in case created before schema update)
+  if (!hasColumn('positions', 'bucket_label')) {
+    database.exec('ALTER TABLE positions ADD COLUMN bucket_label TEXT');
+    logger.info('[Database] Migration: added bucket_label to positions');
+  }
 }
 
 // ============================================================

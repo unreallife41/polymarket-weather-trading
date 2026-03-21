@@ -166,8 +166,8 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
     }
 
     const totalMarkets = weatherEvents.reduce((sum, e) => sum + e.markets.length, 0);
-    const totalVol = weatherEvents.reduce((sum, e) => sum + e.totalVolume, 0);
-    const totalLiq = weatherEvents.reduce((sum, e) => sum + e.totalLiquidity, 0);
+    const totalVol = weatherEvents.reduce((sum, e) => sum + (Number(e.totalVolume) || 0), 0);
+    const totalLiq = weatherEvents.reduce((sum, e) => sum + (Number(e.totalLiquidity) || 0), 0);
     logger.info('[gamma][discovery] Scan complete', {
       totalApiEvents: events.length, slugMatches: slugMatchCount,
       weatherEvents: weatherEvents.length, totalMarkets,

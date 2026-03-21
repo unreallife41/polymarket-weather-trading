@@ -35,7 +35,9 @@ export async function getOrderBook(tokenId: string): Promise<OrderBook | null> {
     const response = await fetch(url);
 
     if (!response.ok) {
-      logger.warn('[CLOB] Failed to fetch order book', { tokenId, status: response.status });
+      // 404 is expected for future-dated markets that don't have CLOB books yet
+      const level = response.status === 404 ? 'debug' : 'warn';
+      logger[level]('[CLOB] Failed to fetch order book', { tokenId, status: response.status });
       return null;
     }
 
