@@ -6,6 +6,7 @@ import logger from '../../utils/logger';
 import { ForecastResult } from '../../types';
 import { CITIES } from '../../config/cities';
 import { config, getSigma } from '../../config';
+import { insertForecastHistory } from '../../database';
 import * as NWSService from './NWSService';
 import * as OpenWeatherService from './OpenWeatherService';
 
@@ -96,6 +97,24 @@ export async function getForecast(
     forecast,
     cachedAt: Date.now(),
   });
+
+  // Record forecast history for calibration data accumulation
+  try {
+    insertForecastHistory({
+      city: cityName,
+      targetDate,
+      source: forecast.source,
+      forecastMax: forecast.forecastMax,
+      forecastMin: forecast.forecastMin,
+      forecastTime: new Date().toISOString(),
+      hoursBeforeSettlement,
+    });
+  } catch (histErr) {
+    // Don't fail the forecast if history recording fails (e.g. duplicate key)
+    logger.debug('[forecast][history] Failed to record forecast history', {
+      city: cityName, error: (histErr as Error).message,
+    });
+  }
 
   logger.info('[forecast][fetch] Forecast acquired', {
     city: cityName, targetDate, source: forecast.source,

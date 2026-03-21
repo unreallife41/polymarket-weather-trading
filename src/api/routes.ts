@@ -10,8 +10,10 @@ import logger, { listLogFiles, readLogFile, searchLogFile } from '../utils/logge
 import {
   getRecentSignals,
   getTodayTrades,
+  getAllTrades,
   getTradesByStrategy,
   getOpenPositions,
+  getAllPositions,
   getPortfolioSnapshot,
   getPositionsByCity,
   getDailyPnl,
@@ -119,15 +121,21 @@ export function createApp(): express.Application {
 
   /**
    * GET /api/trades
-   * All trades from today
+   * Trades - defaults to today, use ?scope=all for all trades
    */
   app.get('/api/trades', (req: Request, res: Response) => {
     try {
-      const trades = getTodayTrades();
+      const scope = req.query.scope as string;
+      const limit = parseInt(req.query.limit as string) || 100;
+
+      const trades = scope === 'all'
+        ? getAllTrades(limit)
+        : getTodayTrades();
 
       res.json({
         success: true,
         count: trades.length,
+        scope: scope === 'all' ? 'all' : 'today',
         data: trades,
         timestamp: new Date().toISOString(),
       });
@@ -172,15 +180,21 @@ export function createApp(): express.Application {
 
   /**
    * GET /api/positions
-   * All open positions
+   * Positions - defaults to open, use ?status=all for all positions
    */
   app.get('/api/positions', (req: Request, res: Response) => {
     try {
-      const positions = getOpenPositions();
+      const status = req.query.status as string;
+      const limit = parseInt(req.query.limit as string) || 100;
+
+      const positions = status === 'all'
+        ? getAllPositions(limit)
+        : getOpenPositions();
 
       res.json({
         success: true,
         count: positions.length,
+        filter: status === 'all' ? 'all' : 'open',
         data: positions,
         timestamp: new Date().toISOString(),
       });

@@ -137,8 +137,10 @@ export function simulateOrder(
     shares = size / (1 - price);
   }
 
-  // Polymarket fee: ~2% on notional (simplified)
-  const fee = cost * 0.02;
+  // Polymarket fee: fee_rate = 0.25 * (p * (1-p))^2
+  // Scales with price distance from 0.50 - near-certain outcomes pay minimal fees
+  const feeRate = 0.25 * Math.pow(price * (1 - price), 2);
+  const fee = cost * feeRate;
 
   logger.debug('[clob][sim] Order simulated', {
     side, price: price.toFixed(3), size: cost.toFixed(2),

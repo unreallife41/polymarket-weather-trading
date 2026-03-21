@@ -32,7 +32,7 @@ export const config = {
     minNoPriceC: 0.80,
     minNoPriceF: 0.72,
     maxNoPrice: 0.98,
-    minConfidence: 0.70,
+    minConfidence: 0.50,
   },
 
   // W2: Enhanced Settlement Picking

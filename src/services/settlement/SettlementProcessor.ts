@@ -1,0 +1,207 @@
+// ============================================================
+// Settlement Processor
+// Settles expired positions, calculates PnL, updates calibration
+// ============================================================
+
+import logger from '../../utils/logger';
+import {
+  getExpiredPositions,
+  getOpenTradeByMarket,
+  updatePositionStatus,
+  updateTradeStatus,
+  updateForecastActual,
+  insertPortfolioSnapshot,
+  getPortfolioSnapshot,
+} from '../../database';
+import { updateCalibration } from '../calibration/BiasCalibrator';
+import { ForecastSource } from '../../types';
+
+// ============================================================
+// Settlement Logic
+// ============================================================
+
+/**
+ * Determine if actual temperature falls in the bucket.
+ * Parses bucket_label to determine bucket type and boundaries.
+ *
+ * Polymarket settles on whole-degree temperature from Weather Underground.
+ * - single "13°C": actual == 13
+ * - range "56-57°F": 56 <= actual <= 57
+ * - lower_bound "4°C or below": actual <= 4
+ * - upper_bound "20°C or higher": actual >= 20
+ */
+function isActualInBucket(
+  actualTemp: number,
+  bucketLabel: string | undefined,
+  targetTemp: number
+): boolean {
+  if (!bucketLabel) {
+    return actualTemp === targetTemp;
+  }
+
+  const label = bucketLabel.toLowerCase();
+
+  // lower_bound: "4°C or below" / "52°F or below"
+  if (label.includes('or below')) {
+    return actualTemp <= targetTemp;
+  }
+
+  // upper_bound: "20°C or higher" / "80°F or higher"
+  if (label.includes('or higher')) {
+    return actualTemp >= targetTemp;
+  }
+
+  // range: "56-57°F" - extract low and high
+  const rangeMatch = bucketLabel.match(/(-?\d+)-(-?\d+)/);
+  if (rangeMatch) {
+    const low = parseInt(rangeMatch[1], 10);
+    const high = parseInt(rangeMatch[2], 10);
+    return actualTemp >= low && actualTemp <= high;
+  }
+
+  // single: "13°C" or "72°F"
+  return actualTemp === targetTemp;
+}
+
+/**
+ * Settle all expired positions.
+ *
+ * In simulation mode, uses the stored forecast temperature (rounded to
+ * whole degree) as the settlement temperature. This is deterministic
+ * and matches how the system would behave if the forecast were perfect.
+ *
+ * @returns Settlement summary with counts and total PnL
+ */
+export async function settleExpiredPositions(): Promise<{
+  settled: number;
+  wins: number;
+  losses: number;
+  totalPnl: number;
+}> {
+  const expired = getExpiredPositions();
+
+  if (expired.length === 0) {
+    return { settled: 0, wins: 0, losses: 0, totalPnl: 0 };
+  }
+
+  logger.info('[settlement] Found expired positions to settle', {
+    count: expired.length,
+  });
+
+  let wins = 0;
+  let losses = 0;
+  let totalPnl = 0;
+
+  for (const position of expired) {
+    try {
+      // Find the corresponding open trade
+      const trade = getOpenTradeByMarket(position.marketId, position.city);
+
+      if (!trade) {
+        logger.warn('[settlement] No matching trade for position', {
+          positionId: position.positionId.slice(0, 8),
+          marketId: position.marketId.slice(0, 12),
+          city: position.city,
+        });
+        // Still settle the position to unblock the system
+        updatePositionStatus(position.positionId, 'settled_loss', -position.totalCost, new Date().toISOString());
+        losses++;
+        totalPnl -= position.totalCost;
+        continue;
+      }
+
+      // Determine settlement temperature
+      // Simulation mode: use the forecast stored at trade time, rounded to whole degree
+      const forecastMax = trade.forecastMax || 0;
+      const settlementTemp = Math.round(forecastMax);
+
+      // Determine if actual temp falls in the bucket (YES outcome)
+      const yesOutcome = isActualInBucket(
+        settlementTemp,
+        position.bucketLabel,
+        position.targetTemp
+      );
+
+      // For BUY_NO: win if YES did NOT happen (temp NOT in bucket)
+      // For BUY_YES: win if YES happened (temp IS in bucket)
+      const isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
+
+      // Calculate PnL
+      // Win: shares pay out $1 each → pnl = shares - totalCost
+      // Loss: shares worth $0 → pnl = -totalCost
+      const pnl = isWin
+        ? position.shares * 1.0 - position.totalCost
+        : -position.totalCost;
+
+      if (isWin) wins++;
+      else losses++;
+      totalPnl += pnl;
+
+      const status = isWin ? 'settled_win' as const : 'settled_loss' as const;
+      const settledAt = new Date().toISOString();
+
+      // Update position status
+      updatePositionStatus(position.positionId, status, pnl, settledAt);
+
+      // Update trade status
+      updateTradeStatus(trade.tradeId, status, pnl, settlementTemp, settledAt);
+
+      // Update calibration data (EWMA bias correction)
+      if (trade.forecastMax != null && trade.dataSource) {
+        updateCalibration(
+          position.city,
+          trade.dataSource as ForecastSource,
+          trade.forecastMax,
+          settlementTemp
+        );
+      }
+
+      // Update forecast_history with actual temperature
+      updateForecastActual(
+        position.city,
+        position.targetDate,
+        settlementTemp,
+        'simulation'
+      );
+
+      logger.info('[settlement][settled] Position settled', {
+        positionId: position.positionId.slice(0, 8),
+        city: position.city,
+        targetDate: position.targetDate,
+        bucket: position.bucketLabel,
+        settlementTemp,
+        forecastMax: forecastMax.toFixed(1),
+        yesOutcome,
+        side: position.side,
+        result: status,
+        pnl: pnl.toFixed(2),
+        shares: position.shares.toFixed(2),
+        totalCost: position.totalCost.toFixed(2),
+      });
+    } catch (error) {
+      logger.error('[settlement] Error settling position', {
+        positionId: position.positionId.slice(0, 8),
+        error: (error as Error).message,
+      });
+    }
+  }
+
+  // Save portfolio snapshot after settlement batch
+  const snapshot = getPortfolioSnapshot();
+  insertPortfolioSnapshot(snapshot);
+
+  logger.info('[settlement][summary] Settlement complete', {
+    settled: expired.length,
+    wins,
+    losses,
+    totalPnl: totalPnl.toFixed(2),
+    portfolio: {
+      totalCapital: snapshot.totalCapital.toFixed(2),
+      deployed: snapshot.deployedCapital.toFixed(2),
+      available: snapshot.availableCapital.toFixed(2),
+      winRate: snapshot.winRate.toFixed(1),
+    },
+  });
+
+  return { settled: expired.length, wins, losses, totalPnl };
+}

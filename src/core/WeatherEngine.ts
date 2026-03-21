@@ -16,6 +16,7 @@ import {
 } from '../math/probability';
 import { calculateKellySize } from '../math/kelly';
 import { checkRisk } from './RiskEngine';
+import { settleExpiredPositions } from '../services/settlement/SettlementProcessor';
 import {
   insertSignal,
   insertTrade,
@@ -279,25 +280,49 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
 }
 
 /**
- * Run one complete trading cycle: scan → evaluate → execute
+ * Run one complete trading cycle: settle → scan → evaluate → execute
  */
 export async function runCycle(): Promise<void> {
   logger.info('[WeatherEngine] ===== Starting trading cycle =====');
   const startTime = Date.now();
 
   try {
+    // Step 0: Settle expired positions first (frees capacity and capital)
+    const settlement = await settleExpiredPositions();
+    if (settlement.settled > 0) {
+      logger.info('[cycle] Settled expired positions', {
+        settled: settlement.settled, wins: settlement.wins,
+        losses: settlement.losses, pnl: settlement.totalPnl.toFixed(2),
+      });
+    }
+
     // Step 1: Scan for weather events
     const events = await scan();
 
-    // Step 2: Evaluate events and generate signals
+    // Step 2: Check capacity before expensive evaluate phase
+    const positions = getOpenPositions();
+    if (positions.length >= config.risk.maxConcurrentPositions) {
+      const duration = ((Date.now() - startTime) / 1000).toFixed(1);
+      const snapshot = getPortfolioSnapshot();
+      logger.info('[cycle][summary] Cycle complete (scan-only, positions at capacity)', {
+        durationSeconds: duration, events: events.length,
+        openPositions: positions.length, maxPositions: config.risk.maxConcurrentPositions,
+        capital: snapshot.totalCapital.toFixed(2),
+        deployed: snapshot.deployedCapital.toFixed(2),
+        available: snapshot.availableCapital.toFixed(2),
+        totalPnl: snapshot.totalPnl.toFixed(2), winRate: snapshot.winRate.toFixed(1),
+      });
+      return;
+    }
+
+    // Step 3: Evaluate events and generate signals
     const signals = await evaluate(events);
 
-    // Step 3: Execute approved signals
+    // Step 4: Execute approved signals
     const trades = await execute(signals);
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
     const snapshot = getPortfolioSnapshot();
-    const positions = getOpenPositions();
     logger.info('[cycle][summary] Cycle complete', {
       durationSeconds: duration, events: events.length, signals: signals.length, trades: trades.length,
       openPositions: positions.length, capital: snapshot.totalCapital.toFixed(2),
@@ -506,6 +531,12 @@ function evaluateW2(
 
   // Calculate edge
   const edgeCents = calculateEdge(forecastProbability, noPrice);
+
+  // Check edge is positive (skip negative-edge signals early)
+  if (edgeCents < 0) {
+    logger.debug('[w2][skip] Negative edge', { ...ctx, edgeCents: edgeCents.toFixed(2) });
+    return null;
+  }
 
   // Calculate confidence
   const maxDistance = unit === 'C' ? 10.0 : 18.0;

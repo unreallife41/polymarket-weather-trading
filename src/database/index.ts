@@ -410,6 +410,70 @@ export function getPositionsByCity(city: string): Position[] {
 }
 
 /**
+ * Get expired open positions (expires_at has passed)
+ */
+export function getExpiredPositions(): Position[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM positions
+    WHERE status = 'open' AND expires_at <= datetime('now')
+    ORDER BY expires_at ASC
+  `);
+
+  const rows = stmt.all() as any[];
+  return rows.map(mapRowToPosition);
+}
+
+/**
+ * Get the open trade matching a position's market and city
+ */
+export function getOpenTradeByMarket(marketId: string, city: string): TradeRecord | null {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM trades
+    WHERE market_id = ? AND city = ? AND status = 'open'
+    LIMIT 1
+  `);
+
+  const row = stmt.get(marketId, city) as any;
+  return row ? mapRowToTrade(row) : null;
+}
+
+/**
+ * Get all positions (including settled), ordered by most recent first
+ */
+export function getAllPositions(limit: number = 100): Position[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM positions
+    ORDER BY opened_at DESC
+    LIMIT ?
+  `);
+
+  const rows = stmt.all(limit) as any[];
+  return rows.map(mapRowToPosition);
+}
+
+/**
+ * Get all trades (including settled), ordered by most recent first
+ */
+export function getAllTrades(limit: number = 100): TradeRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT * FROM trades
+    ORDER BY created_at DESC
+    LIMIT ?
+  `);
+
+  const rows = stmt.all(limit) as any[];
+  return rows.map(mapRowToTrade);
+}
+
+/**
  * Get positions by target date
  */
 export function getPositionsByDate(date: string): Position[] {
@@ -773,9 +837,13 @@ export default {
   getTradesByStrategy,
   getDailyPnl,
   getTradesByMarket,
+  getAllTrades,
   insertPosition,
   updatePositionStatus,
   getOpenPositions,
+  getExpiredPositions,
+  getOpenTradeByMarket,
+  getAllPositions,
   getPositionsByCity,
   getPositionsByDate,
   insertForecastHistory,
