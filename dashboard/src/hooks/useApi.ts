@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
 interface ApiState<T> {
   data: T | null;
@@ -7,17 +7,12 @@ interface ApiState<T> {
   refetch: () => void;
 }
 
-interface ApiResponse<T> {
-  success: boolean;
-  data: T;
-  error?: string;
-}
-
 export function useApi<T>(url: string, refreshInterval?: number): ApiState<T> {
   const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [refetchTrigger, setRefetchTrigger] = useState<number>(0);
+  const [refetchTrigger, setRefetchTrigger] = useState(0);
+  const hasFetchedRef = useRef(false);
 
   const refetch = useCallback(() => {
     setRefetchTrigger(prev => prev + 1);
@@ -25,17 +20,18 @@ export function useApi<T>(url: string, refreshInterval?: number): ApiState<T> {
 
   useEffect(() => {
     let isMounted = true;
-    let timeoutId: number | undefined;
 
     const fetchData = async () => {
-      try {
+      // Only show loading spinner on initial fetch, not on background refreshes
+      if (!hasFetchedRef.current) {
         setLoading(true);
-        setError(null);
+      }
 
+      try {
         const response = await fetch(url);
 
         if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
+          throw new Error(`HTTP ${response.status}`);
         }
 
         const json = await response.json();
@@ -43,24 +39,24 @@ export function useApi<T>(url: string, refreshInterval?: number): ApiState<T> {
         if (!isMounted) return;
 
         if (json.success && json.data !== undefined) {
-          // Wrapped format: { success: true, data: T }
           setData(json.data as T);
-          setError(null);
         } else if (json.success === undefined) {
-          // Flat format (e.g. /api/status): treat entire response as data
           setData(json as T);
-          setError(null);
         } else {
-          setError(json.error || 'Unknown error');
+          setError(json.error || 'Request failed');
+          return;
         }
+
+        setError(null);
       } catch (err) {
         if (!isMounted) return;
-
-        const errorMessage = err instanceof Error ? err.message : 'Failed to fetch data';
-        setError(errorMessage);
-        setData(null);
+        // On background refresh failure, keep existing data visible
+        if (!hasFetchedRef.current) {
+          setError(err instanceof Error ? err.message : 'Failed to fetch');
+        }
       } finally {
         if (isMounted) {
+          hasFetchedRef.current = true;
           setLoading(false);
         }
       }
@@ -69,21 +65,11 @@ export function useApi<T>(url: string, refreshInterval?: number): ApiState<T> {
     fetchData();
 
     if (refreshInterval && refreshInterval > 0) {
-      const intervalId = window.setInterval(() => {
-        fetchData();
-      }, refreshInterval);
-
-      return () => {
-        isMounted = false;
-        clearInterval(intervalId);
-        if (timeoutId) clearTimeout(timeoutId);
-      };
+      const intervalId = window.setInterval(fetchData, refreshInterval);
+      return () => { isMounted = false; clearInterval(intervalId); };
     }
 
-    return () => {
-      isMounted = false;
-      if (timeoutId) clearTimeout(timeoutId);
-    };
+    return () => { isMounted = false; };
   }, [url, refreshInterval, refetchTrigger]);
 
   return { data, loading, error, refetch };

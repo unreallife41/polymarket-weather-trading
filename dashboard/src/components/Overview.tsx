@@ -41,7 +41,7 @@ export default function Overview() {
     10000
   );
 
-  if (portfolioLoading || riskLoading) {
+  if ((portfolioLoading && !portfolioData) || (riskLoading && !riskData)) {
     return (
       <div className="flex items-center justify-center h-64">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
@@ -49,7 +49,7 @@ export default function Overview() {
     );
   }
 
-  if (portfolioError || riskError) {
+  if ((portfolioError && !portfolioData) || (riskError && !riskData)) {
     return (
       <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-4 text-red-400">
         Error loading data: {portfolioError || riskError}

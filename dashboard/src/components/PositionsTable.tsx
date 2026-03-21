@@ -19,7 +19,7 @@ interface Position {
 export default function PositionsTable() {
   const { data: positions, loading, error } = useApi<Position[]>('/api/positions', 10000);
 
-  if (loading) {
+  if (loading && !positions) {
     return (
       <div className="flex items-center justify-center h-64">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
@@ -27,7 +27,7 @@ export default function PositionsTable() {
     );
   }
 
-  if (error) {
+  if (error && !positions) {
     return (
       <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-4 text-red-400">
         Error loading positions: {error}

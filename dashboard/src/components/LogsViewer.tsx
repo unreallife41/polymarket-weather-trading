@@ -34,8 +34,9 @@ export default function LogsViewer() {
 
   // Fetch file list
   useEffect(() => {
+    let isFirst = true;
     const fetchFiles = async () => {
-      setFilesLoading(true);
+      if (isFirst) setFilesLoading(true);
       try {
         const res = await fetch(`/api/logs?prefix=${activePrefix}`);
         const data = await res.json();
@@ -43,9 +44,9 @@ export default function LogsViewer() {
           setFileList(data.files || []);
         }
       } catch {
-        setFileList([]);
+        if (isFirst) setFileList([]);
       }
-      setFilesLoading(false);
+      if (isFirst) { setFilesLoading(false); isFirst = false; }
     };
     fetchFiles();
     const interval = setInterval(fetchFiles, 15000);
@@ -71,8 +72,9 @@ export default function LogsViewer() {
   useEffect(() => {
     if (!selectedFile) return;
 
+    let isFirst = logLines.length === 0;
     const fetchLogs = async () => {
-      setLoading(true);
+      if (isFirst) setLoading(true);
       try {
         const url = searchKeyword
           ? `/api/logs/search/${selectedFile}?keyword=${encodeURIComponent(searchKeyword)}&limit=500`
@@ -83,9 +85,9 @@ export default function LogsViewer() {
           setLogLines(data.lines || []);
         }
       } catch {
-        setLogLines(['Failed to fetch logs']);
+        if (isFirst) setLogLines(['Failed to fetch logs']);
       }
-      setLoading(false);
+      if (isFirst) { setLoading(false); isFirst = false; }
     };
 
     fetchLogs();

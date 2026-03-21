@@ -20,7 +20,7 @@ interface TradeRecord {
 export default function TradesTable() {
   const { data: trades, loading, error } = useApi<TradeRecord[]>('/api/trades', 10000);
 
-  if (loading) {
+  if (loading && !trades) {
     return (
       <div className="flex items-center justify-center h-64">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
@@ -28,7 +28,7 @@ export default function TradesTable() {
     );
   }
 
-  if (error) {
+  if (error && !trades) {
     return (
       <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-4 text-red-400">
         Error loading trades: {error}

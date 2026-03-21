@@ -615,7 +615,8 @@ export function getPortfolioSnapshot(): PortfolioSnapshot {
 
   const posStats = posStmt.get() as any;
 
-  const totalCapital = 10000; // Default from config
+  const { config } = require('../config');
+  const totalCapital = config.bankroll;
   const deployedCapital = posStats.deployed_capital || 0;
   const availableCapital = totalCapital - deployedCapital + tradeStats.total_pnl;
 
@@ -623,7 +624,7 @@ export function getPortfolioSnapshot(): PortfolioSnapshot {
   const winCount = tradeStats.win_count || 0;
   const lossCount = tradeStats.loss_count || 0;
   const settledTrades = winCount + lossCount;
-  const winRate = settledTrades > 0 ? winCount / settledTrades : 0;
+  const winRate = settledTrades > 0 ? (winCount / settledTrades) * 100 : 0;
 
   return {
     totalCapital,
