@@ -3,6 +3,7 @@
 // ============================================================
 
 import { randomUUID } from 'crypto';
+import logger from '../utils/logger';
 import { config } from '../config';
 import { CITIES } from '../config/cities';
 import { discoverWeatherEvents } from '../services/polymarket/GammaClient';
@@ -49,9 +50,9 @@ let scanInterval: NodeJS.Timeout | null = null;
  * Scan: Discover all active weather events from Polymarket
  */
 export async function scan(): Promise<WeatherEvent[]> {
-  console.log('[WeatherEngine] Scanning for weather events...');
+  logger.info('[WeatherEngine] Scanning for weather events...');
   const events = await discoverWeatherEvents();
-  console.log(`[WeatherEngine] Found ${events.length} active weather events`);
+  logger.info('[WeatherEngine] Found active weather events', { count: events.length });
   return events;
 }
 
@@ -59,21 +60,21 @@ export async function scan(): Promise<WeatherEvent[]> {
  * Evaluate: Analyze all events and generate trading signals
  */
 export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]> {
-  console.log('[WeatherEngine] Evaluating events for trading opportunities...');
+  logger.info('[WeatherEngine] Evaluating events for trading opportunities...');
   const signals: TradingSignal[] = [];
 
   for (const event of events) {
     // Get city config
     const cityConfig = CITIES[event.city];
     if (!cityConfig) {
-      console.warn(`[WeatherEngine] City not configured: ${event.city}`);
+      logger.warn('[WeatherEngine] City not configured', { city: event.city });
       continue;
     }
 
     // Get forecast for this city/date
     const rawForecast = await getForecast(event.city, event.targetDate);
     if (!rawForecast) {
-      console.warn(`[WeatherEngine] No forecast available for ${event.city} on ${event.targetDate}`);
+      logger.warn('[WeatherEngine] No forecast available', { city: event.city, targetDate: event.targetDate });
       continue;
     }
 
@@ -116,7 +117,7 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
     }
   }
 
-  console.log(`[WeatherEngine] Generated ${signals.length} trading signals`);
+  logger.info('[WeatherEngine] Generated trading signals', { count: signals.length });
   return signals;
 }
 
@@ -124,7 +125,7 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
  * Execute: Run risk checks and execute approved signals
  */
 export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> {
-  console.log('[WeatherEngine] Executing trading signals...');
+  logger.info('[WeatherEngine] Executing trading signals...');
   const trades: TradeRecord[] = [];
 
   const portfolio = getPortfolioSnapshot();
@@ -136,7 +137,7 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     // Run risk checks
     const riskCheck = checkRisk(signal);
     if (!riskCheck.passed) {
-      console.log(`[WeatherEngine] Signal rejected: ${riskCheck.reason}`);
+      logger.info('[WeatherEngine] Signal rejected', { reason: riskCheck.reason });
       markSignalRejected(signal.signalId, riskCheck.reason || 'Unknown risk check failure');
       continue;
     }
@@ -152,7 +153,7 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     });
 
     if (kellyResult.size === 0) {
-      console.log(`[WeatherEngine] Position size too small: ${kellyResult.limitReason}`);
+      logger.info('[WeatherEngine] Position size too small', { reason: kellyResult.limitReason });
       markSignalRejected(signal.signalId, kellyResult.limitReason || 'Position size below minimum');
       continue;
     }
@@ -164,11 +165,15 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       if (isSimulationMode()) {
         // Simulation mode
         fillResult = simulateOrder(signal.side, signal.marketNoPrice, kellyResult.size);
-        console.log(
-          `[WeatherEngine] [SIM] ${signal.strategy} ${signal.side} ${signal.city} ` +
-          `${signal.bucket.label} @ $${signal.marketNoPrice.toFixed(3)} ` +
-          `size=$${kellyResult.size.toFixed(2)} edge=${signal.edgeCents.toFixed(1)}¢`
-        );
+        logger.info('[WeatherEngine] [SIM] Trade executed', {
+          strategy: signal.strategy,
+          side: signal.side,
+          city: signal.city,
+          bucket: signal.bucket.label,
+          price: signal.marketNoPrice.toFixed(3),
+          size: kellyResult.size.toFixed(2),
+          edge: signal.edgeCents.toFixed(1)
+        });
       } else {
         // Live trading not yet implemented
         throw new Error('Live trading not yet implemented');
@@ -230,12 +235,12 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       markSignalExecuted(signal.signalId);
 
     } catch (error) {
-      console.error(`[WeatherEngine] Failed to execute signal ${signal.signalId}:`, error);
+      logger.error('[WeatherEngine] Failed to execute signal', { signalId: signal.signalId, error: (error as Error).message });
       markSignalRejected(signal.signalId, `Execution error: ${error}`);
     }
   }
 
-  console.log(`[WeatherEngine] Executed ${trades.length} trades`);
+  logger.info('[WeatherEngine] Executed trades', { count: trades.length });
   return trades;
 }
 
@@ -243,7 +248,7 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
  * Run one complete trading cycle: scan → evaluate → execute
  */
 export async function runCycle(): Promise<void> {
-  console.log('[WeatherEngine] ===== Starting trading cycle =====');
+  logger.info('[WeatherEngine] ===== Starting trading cycle =====');
   const startTime = Date.now();
 
   try {
@@ -257,12 +262,14 @@ export async function runCycle(): Promise<void> {
     const trades = await execute(signals);
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
-    console.log(
-      `[WeatherEngine] ===== Cycle complete in ${duration}s ` +
-      `(${events.length} events, ${signals.length} signals, ${trades.length} trades) =====`
-    );
+    logger.info('[WeatherEngine] ===== Cycle complete =====', {
+      durationSeconds: duration,
+      events: events.length,
+      signals: signals.length,
+      trades: trades.length
+    });
   } catch (error) {
-    console.error('[WeatherEngine] Cycle error:', error);
+    logger.error('[WeatherEngine] Cycle error', { error: (error as Error).message });
   }
 }
 
@@ -271,11 +278,11 @@ export async function runCycle(): Promise<void> {
  */
 export function startEngine(): void {
   if (engineRunning) {
-    console.log('[WeatherEngine] Engine already running');
+    logger.info('[WeatherEngine] Engine already running');
     return;
   }
 
-  console.log(`[WeatherEngine] Starting engine (scan interval: ${config.scanIntervalMs / 1000}s)`);
+  logger.info('[WeatherEngine] Starting engine', { scanIntervalSeconds: config.scanIntervalMs / 1000 });
   engineRunning = true;
 
   // Run first cycle immediately
@@ -292,11 +299,11 @@ export function startEngine(): void {
  */
 export function stopEngine(): void {
   if (!engineRunning) {
-    console.log('[WeatherEngine] Engine not running');
+    logger.info('[WeatherEngine] Engine not running');
     return;
   }
 
-  console.log('[WeatherEngine] Stopping engine');
+  logger.info('[WeatherEngine] Stopping engine');
   engineRunning = false;
 
   if (scanInterval) {

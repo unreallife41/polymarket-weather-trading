@@ -2,6 +2,7 @@
 // OpenWeather API Integration for International Cities
 // ============================================================
 
+import logger from '../../utils/logger';
 import { CityConfig, ForecastResult } from '../../types';
 import { config } from '../../config';
 
@@ -31,7 +32,7 @@ export async function fetchForecast(
   apiKey: string
 ): Promise<ForecastResult | null> {
   if (!apiKey) {
-    console.warn('[OpenWeather] API key not configured');
+    logger.warn('[OpenWeather] API key not configured');
     return null;
   }
 
@@ -44,7 +45,7 @@ export async function fetchForecast(
     const response = await fetch(url);
 
     if (!response.ok) {
-      console.warn(`[OpenWeather] API request failed for ${city.name}: ${response.status}`);
+      logger.warn('[OpenWeather] API request failed', { city: city.name, status: response.status });
       return null;
     }
 
@@ -66,7 +67,7 @@ export async function fetchForecast(
     }
 
     if (maxTemp === null) {
-      console.warn(`[OpenWeather] No forecast data found for ${city.name} on ${targetDate}`);
+      logger.warn('[OpenWeather] No forecast data found', { city: city.name, targetDate });
       return null;
     }
 
@@ -83,7 +84,7 @@ export async function fetchForecast(
 
     return result;
   } catch (error) {
-    console.warn(`[OpenWeather] Error fetching forecast for ${city.name}:`, error);
+    logger.warn('[OpenWeather] Error fetching forecast', { city: city.name, error: (error as Error).message });
     return null;
   }
 }

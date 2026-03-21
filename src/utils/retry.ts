@@ -2,9 +2,7 @@
 // Retry Utility with Exponential Backoff
 // ============================================================
 
-import { createLogger } from './logger';
-
-const logger = createLogger('retry');
+import logger from './logger';
 
 /**
  * Options for retry logic
@@ -69,7 +67,7 @@ export async function withRetry<T>(
 
       // Log success if this was a retry
       if (attempt > 0) {
-        logger.info(`Retry successful after ${attempt} attempt(s)`);
+        logger.info('Retry successful', { attempts: attempt });
       }
 
       return result;
@@ -85,17 +83,19 @@ export async function withRetry<T>(
       // Calculate delay for this retry
       const delayMs = calculateDelay(attempt, baseDelayMs, maxDelayMs);
 
-      logger.warn(
-        `Attempt ${attempt + 1}/${maxRetries + 1} failed: ${lastError.message}. ` +
-        `Retrying in ${delayMs}ms...`
-      );
+      logger.warn('Retry attempt failed', {
+        attempt: attempt + 1,
+        maxAttempts: maxRetries + 1,
+        error: lastError.message,
+        retryInMs: delayMs
+      });
 
       // Call onRetry callback if provided
       if (onRetry) {
         try {
           await onRetry(lastError, attempt + 1);
         } catch (callbackError) {
-          logger.warn('onRetry callback failed', callbackError);
+          logger.warn('onRetry callback failed', { error: (callbackError as Error).message });
         }
       }
 
@@ -138,7 +138,7 @@ export async function withRetryIf<T>(
       const result = await fn();
 
       if (attempt > 0) {
-        logger.info(`Retry successful after ${attempt} attempt(s)`);
+        logger.info('Retry successful', { attempts: attempt });
       }
 
       return result;
@@ -147,28 +147,30 @@ export async function withRetryIf<T>(
 
       // Check if error is retryable
       if (!isRetryable(lastError)) {
-        logger.error('Non-retryable error occurred', lastError);
+        logger.error('Non-retryable error occurred', { error: lastError.message });
         throw lastError;
       }
 
       // If we've exhausted all retries, throw the error
       if (attempt >= maxRetries) {
-        logger.error(`All ${maxRetries} retry attempts failed`, lastError);
+        logger.error('All retry attempts failed', { maxRetries, error: lastError.message });
         throw lastError;
       }
 
       const delayMs = calculateDelay(attempt, baseDelayMs, maxDelayMs);
 
-      logger.warn(
-        `Attempt ${attempt + 1}/${maxRetries + 1} failed: ${lastError.message}. ` +
-        `Retrying in ${delayMs}ms...`
-      );
+      logger.warn('Retry attempt failed', {
+        attempt: attempt + 1,
+        maxAttempts: maxRetries + 1,
+        error: lastError.message,
+        retryInMs: delayMs
+      });
 
       if (onRetry) {
         try {
           await onRetry(lastError, attempt + 1);
         } catch (callbackError) {
-          logger.warn('onRetry callback failed', callbackError);
+          logger.warn('onRetry callback failed', { error: (callbackError as Error).message });
         }
       }
 

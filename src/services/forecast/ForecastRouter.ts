@@ -2,6 +2,7 @@
 // Forecast Router - Routes requests to appropriate weather API
 // ============================================================
 
+import logger from '../../utils/logger';
 import { ForecastResult } from '../../types';
 import { CITIES } from '../../config/cities';
 import { config, getSigma } from '../../config';
@@ -39,7 +40,7 @@ export async function getForecast(
   // Get city config
   const city = CITIES[cityName];
   if (!city) {
-    console.warn(`[ForecastRouter] City not found: ${cityName}`);
+    logger.warn('[ForecastRouter] City not found', { city: cityName });
     return null;
   }
 
@@ -52,7 +53,7 @@ export async function getForecast(
 
     // Fallback to OpenWeather if NWS fails
     if (!forecast) {
-      console.log(`[ForecastRouter] NWS failed for ${cityName}, trying OpenWeather fallback`);
+      logger.info('[ForecastRouter] NWS failed, trying OpenWeather fallback', { city: cityName });
       forecast = await OpenWeatherService.fetchForecast(
         city,
         targetDate,
@@ -67,12 +68,12 @@ export async function getForecast(
       config.weather.openweatherApiKey
     );
   } else {
-    console.warn(`[ForecastRouter] Unsupported primary source: ${city.primarySource}`);
+    logger.warn('[ForecastRouter] Unsupported primary source', { source: city.primarySource });
     return null;
   }
 
   if (!forecast) {
-    console.warn(`[ForecastRouter] All forecast sources failed for ${cityName}`);
+    logger.warn('[ForecastRouter] All forecast sources failed', { city: cityName });
     return null;
   }
 

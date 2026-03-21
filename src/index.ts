@@ -7,49 +7,50 @@ import { initDatabase, closeDb } from './database';
 import { createApp } from './api/routes';
 import { initWebSocket } from './api/WSServer';
 import { startEngine } from './core/WeatherEngine';
+import logger from './utils/logger';
 import http from 'http';
 
 const startTime = Date.now();
 
 async function main() {
-  console.log('='.repeat(60));
-  console.log('  Polymarket Weather Trading System');
-  console.log(`  Mode: ${config.tradingMode}`);
-  console.log(`  Bankroll: $${config.bankroll}`);
-  console.log('='.repeat(60));
+  logger.info('='.repeat(60));
+  logger.info('  Polymarket Weather Trading System');
+  logger.info(`  Mode: ${config.tradingMode}`);
+  logger.info(`  Bankroll: $${config.bankroll}`);
+  logger.info('='.repeat(60));
 
   // 1. Initialize database
-  console.log('[Boot] Initializing database...');
+  logger.info('[Boot] Initializing database...');
   initDatabase(config.dbPath);
 
   // 2. Create Express app
-  console.log('[Boot] Starting HTTP server...');
+  logger.info('[Boot] Starting HTTP server...');
   const app = createApp();
   const server = http.createServer(app);
 
   // 3. Initialize WebSocket
-  console.log('[Boot] Initializing WebSocket...');
+  logger.info('[Boot] Initializing WebSocket...');
   initWebSocket(server);
 
   // 4. Start HTTP server
   server.listen(config.port, () => {
-    console.log(`[Boot] Server listening on port ${config.port}`);
-    console.log(`[Boot] Dashboard: http://localhost:${config.port}/api/status`);
+    logger.info(`[Boot] Server listening on port ${config.port}`);
+    logger.info(`[Boot] Dashboard: http://localhost:${config.port}/api/status`);
   });
 
   // 5. Start trading engine
-  console.log('[Boot] Starting weather trading engine...');
+  logger.info('[Boot] Starting weather trading engine...');
   startEngine();
 
-  console.log('[Boot] System fully operational');
-  console.log(`[Boot] Startup completed in ${Date.now() - startTime}ms`);
+  logger.info('[Boot] System fully operational');
+  logger.info(`[Boot] Startup completed in ${Date.now() - startTime}ms`);
 
   // Graceful shutdown
   const shutdown = () => {
-    console.log('\n[Shutdown] Graceful shutdown initiated...');
+    logger.info('\n[Shutdown] Graceful shutdown initiated...');
     closeDb();
     server.close(() => {
-      console.log('[Shutdown] Server closed');
+      logger.info('[Shutdown] Server closed');
       process.exit(0);
     });
     // Force exit after 5 seconds
@@ -61,7 +62,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[Fatal] Startup failed:', err);
+  logger.error('[Fatal] Startup failed', { error: err.message });
   process.exit(1);
 });
 

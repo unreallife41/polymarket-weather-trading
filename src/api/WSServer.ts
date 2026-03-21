@@ -5,6 +5,7 @@
 
 import { WebSocketServer, WebSocket } from 'ws';
 import { Server } from 'http';
+import logger from '../utils/logger';
 import { WSMessage } from '../types';
 
 // ============================================================
@@ -31,7 +32,7 @@ export function initWebSocket(server: Server): WebSocketServer {
   wss = new WebSocketServer({ server });
 
   wss.on('connection', (ws: WebSocket) => {
-    console.log('[WS] Client connected');
+    logger.info('[WS] Client connected');
     clients.add(ws);
 
     // Send welcome message
@@ -50,14 +51,14 @@ export function initWebSocket(server: Server): WebSocketServer {
     ws.on('message', (data: Buffer) => {
       try {
         const message = JSON.parse(data.toString());
-        console.log('[WS] Received message:', message);
+        logger.info('[WS] Received message', { type: message.type });
 
         // Echo back for now (can add command handling later)
         if (message.type === 'ping') {
           ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
         }
       } catch (error) {
-        console.error('[WS] Error parsing message:', error);
+        logger.error('[WS] Error parsing message', { error: (error as Error).message });
       }
     });
 
@@ -69,13 +70,13 @@ export function initWebSocket(server: Server): WebSocketServer {
 
     // Handle client disconnect
     ws.on('close', () => {
-      console.log('[WS] Client disconnected');
+      logger.info('[WS] Client disconnected');
       clients.delete(ws);
     });
 
     // Handle errors
     ws.on('error', (error) => {
-      console.error('[WS] WebSocket error:', error);
+      logger.error('[WS] WebSocket error', { error: (error as Error).message });
       clients.delete(ws);
     });
 
@@ -86,7 +87,7 @@ export function initWebSocket(server: Server): WebSocketServer {
   // Start heartbeat to detect dead connections
   startHeartbeat();
 
-  console.log('[WS] WebSocket server initialized');
+  logger.info('[WS] WebSocket server initialized');
   return wss;
 }
 
@@ -102,7 +103,7 @@ function startHeartbeat(): void {
     clients.forEach((ws) => {
       if ((ws as any).isAlive === false) {
         // Client didn't respond to ping, terminate
-        console.log('[WS] Terminating dead connection');
+        logger.info('[WS] Terminating dead connection');
         clients.delete(ws);
         return ws.terminate();
       }
@@ -147,17 +148,17 @@ export function broadcast(message: WSMessage): void {
         client.send(payload);
         successCount++;
       } catch (error) {
-        console.error('[WS] Error sending to client:', error);
+        logger.error('[WS] Error sending to client', { error: (error as Error).message });
         errorCount++;
       }
     }
   });
 
   if (successCount > 0) {
-    console.log(`[WS] Broadcasted ${message.type} to ${successCount} clients`);
+    logger.info('[WS] Broadcasted message', { type: message.type, clientCount: successCount });
   }
   if (errorCount > 0) {
-    console.error(`[WS] Failed to send to ${errorCount} clients`);
+    logger.error('[WS] Failed to send to clients', { failedCount: errorCount });
   }
 }
 
@@ -276,14 +277,14 @@ export function closeWebSocket(): void {
       try {
         client.close();
       } catch (error) {
-        console.error('[WS] Error closing client:', error);
+        logger.error('[WS] Error closing client', { error: (error as Error).message });
       }
     });
     clients.clear();
 
     // Close server
     wss.close(() => {
-      console.log('[WS] WebSocket server closed');
+      logger.info('[WS] WebSocket server closed');
     });
     wss = null;
   }

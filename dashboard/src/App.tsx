@@ -6,8 +6,9 @@ import SignalsTable from './components/SignalsTable';
 import TradesTable from './components/TradesTable';
 import PositionsTable from './components/PositionsTable';
 import CitiesGrid from './components/CitiesGrid';
+import LogsViewer from './components/LogsViewer';
 
-type Tab = 'overview' | 'signals' | 'trades' | 'positions' | 'cities';
+type Tab = 'overview' | 'signals' | 'trades' | 'positions' | 'cities' | 'logs';
 
 interface SystemStatus {
   status: string;
@@ -30,6 +31,7 @@ function App() {
     { id: 'trades', label: 'Trades' },
     { id: 'positions', label: 'Positions' },
     { id: 'cities', label: 'Cities' },
+    { id: 'logs', label: 'Logs' },
   ];
 
   const getModeColor = (mode: string): string => {
@@ -121,6 +123,7 @@ function App() {
             {activeTab === 'trades' && <TradesTable />}
             {activeTab === 'positions' && <PositionsTable />}
             {activeTab === 'cities' && <CitiesGrid />}
+            {activeTab === 'logs' && <LogsViewer />}
           </>
         )}
       </main>

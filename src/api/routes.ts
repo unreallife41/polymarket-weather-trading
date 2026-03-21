@@ -5,6 +5,7 @@
 
 import express, { Request, Response } from 'express';
 import cors from 'cors';
+import logger, { listLogFiles, readLogFile, searchLogFile } from '../utils/logger';
 import {
   getRecentSignals,
   getTodayTrades,
@@ -59,7 +60,7 @@ export function createApp(): express.Application {
         },
       });
     } catch (error) {
-      console.error('[API] Error in /api/status:', error);
+      logger.error('[API] Error in /api/status', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -81,7 +82,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/portfolio:', error);
+      logger.error('[API] Error in /api/portfolio', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -106,7 +107,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/signals:', error);
+      logger.error('[API] Error in /api/signals', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -130,7 +131,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/trades:', error);
+      logger.error('[API] Error in /api/trades', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -159,7 +160,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/trades/:strategy:', error);
+      logger.error('[API] Error in /api/trades/:strategy', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -183,7 +184,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/positions:', error);
+      logger.error('[API] Error in /api/positions', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -213,7 +214,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/positions/:city:', error);
+      logger.error('[API] Error in /api/positions/:city', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -274,7 +275,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/risk:', error);
+      logger.error('[API] Error in /api/risk', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -308,7 +309,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/cities:', error);
+      logger.error('[API] Error in /api/cities', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -333,7 +334,7 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /api/pnl:', error);
+      logger.error('[API] Error in /api/pnl', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -354,7 +355,67 @@ export function createApp(): express.Application {
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
-      console.error('[API] Error in /health:', error);
+      logger.error('[API] Error in /health', { error: (error as Error).message });
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Logs
+  // ============================================================
+
+  /**
+   * GET /api/logs
+   * List log files, optionally filtered by prefix
+   */
+  app.get('/api/logs', (req: Request, res: Response) => {
+    try {
+      const prefix = req.query.prefix as string | undefined;
+      res.json({ success: true, files: listLogFiles(prefix || undefined) });
+    } catch (error) {
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  /**
+   * GET /api/logs/read/:filename
+   * Read last N lines from a log file
+   */
+  app.get('/api/logs/read/:filename', (req: Request, res: Response) => {
+    try {
+      const filename = req.params.filename as string;
+      if (!filename.endsWith('.log')) {
+        return res.status(400).json({ error: 'Invalid log file' });
+      }
+      const lines = Math.min(parseInt(req.query.lines as string) || 200, 2000);
+      res.json({ success: true, filename, lines: readLogFile(filename, lines) });
+    } catch (error) {
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  /**
+   * GET /api/logs/search/:filename
+   * Search log file for keyword
+   */
+  app.get('/api/logs/search/:filename', (req: Request, res: Response) => {
+    try {
+      const filename = req.params.filename as string;
+      if (!filename.endsWith('.log')) {
+        return res.status(400).json({ error: 'Invalid log file' });
+      }
+      const keyword = req.query.keyword as string || '';
+      const limit = Math.min(parseInt(req.query.limit as string) || 100, 500);
+      if (!keyword) {
+        return res.status(400).json({ error: 'keyword query parameter required' });
+      }
+      res.json({
+        success: true,
+        filename,
+        keyword,
+        lines: searchLogFile(filename, keyword, limit),
+      });
+    } catch (error) {
       res.status(500).json({ error: 'Internal server error' });
     }
   });

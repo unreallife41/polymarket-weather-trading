@@ -2,6 +2,7 @@
 // Polymarket CLOB API Client - Order Book & Execution
 // ============================================================
 
+import logger from '../../utils/logger';
 import { OrderBook, OrderBookLevel, TradeSide } from '../../types';
 import { config } from '../../config';
 
@@ -34,7 +35,7 @@ export async function getOrderBook(tokenId: string): Promise<OrderBook | null> {
     const response = await fetch(url);
 
     if (!response.ok) {
-      console.warn(`[CLOB] Failed to fetch order book for token ${tokenId}: ${response.status}`);
+      logger.warn('[CLOB] Failed to fetch order book', { tokenId, status: response.status });
       return null;
     }
 
@@ -74,7 +75,7 @@ export async function getOrderBook(tokenId: string): Promise<OrderBook | null> {
 
     return orderBook;
   } catch (error) {
-    console.error(`[CLOB] Error fetching order book for token ${tokenId}:`, error);
+    logger.error('[CLOB] Error fetching order book', { tokenId, error: (error as Error).message });
     return null;
   }
 }

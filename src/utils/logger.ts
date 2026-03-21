@@ -1,151 +1,192 @@
 // ============================================================
-// Simple Logger Utility
+// Winston Logger with Hourly File Rotation
+// Mirrors polymarket-crypto-up-down-oracle logging pattern
 // ============================================================
 
-/**
- * Log levels in order of severity
- */
-export enum LogLevel {
-  DEBUG = 0,
-  INFO = 1,
-  WARN = 2,
-  ERROR = 3,
+import winston from 'winston';
+import Transport from 'winston-transport';
+import path from 'path';
+import fs from 'fs';
+
+const { combine, timestamp, printf, colorize, errors } = winston.format;
+
+const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
+
+// Log directory at project root
+const logDir = path.join(process.cwd(), 'logs');
+
+if (!fs.existsSync(logDir)) {
+  fs.mkdirSync(logDir, { recursive: true });
 }
 
-/**
- * Logger interface
- */
-export interface Logger {
-  debug(message: string, ...args: unknown[]): void;
-  info(message: string, ...args: unknown[]): void;
-  warn(message: string, ...args: unknown[]): void;
-  error(message: string, ...args: unknown[]): void;
-}
+// Custom log format: "YYYY-MM-DD HH:mm:ss.SSS [level] message {meta}"
+const logFormat = printf(({ level, message, timestamp: ts, ...meta }) => {
+  const metaStr = Object.keys(meta).length > 0 && meta.stack === undefined
+    ? ` ${JSON.stringify(meta)}`
+    : '';
+  const stack = meta.stack ? `\n${meta.stack}` : '';
+  return `${ts} [${level}] ${message}${metaStr}${stack}`;
+});
 
-/**
- * Get current log level from environment variable
- * Defaults to INFO if not set or invalid
- */
-function getLogLevel(): LogLevel {
-  const level = process.env.LOG_LEVEL?.toUpperCase();
+// ============================================================
+// Hourly File Transport - auto-rotates every hour
+// ============================================================
 
-  switch (level) {
-    case 'DEBUG':
-      return LogLevel.DEBUG;
-    case 'INFO':
-      return LogLevel.INFO;
-    case 'WARN':
-      return LogLevel.WARN;
-    case 'ERROR':
-      return LogLevel.ERROR;
-    default:
-      return LogLevel.INFO;
+class HourlyFileTransport extends Transport {
+  private prefix: string;
+  private currentHour = '';
+  private stream: fs.WriteStream | null = null;
+  private keywords: string[] | null;
+
+  constructor(opts: Transport.TransportStreamOptions & {
+    prefix: string;
+    keywords?: string[];
+  }) {
+    super(opts);
+    this.prefix = opts.prefix;
+    this.keywords = opts.keywords || null;
+  }
+
+  private getHourKey(): string {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const h = String(now.getHours()).padStart(2, '0');
+    return `${y}-${m}-${d}-${h}`;
+  }
+
+  private ensureStream(): fs.WriteStream {
+    const hour = this.getHourKey();
+    if (hour !== this.currentHour || !this.stream) {
+      if (this.stream) {
+        this.stream.end();
+      }
+      this.currentHour = hour;
+      const filePath = path.join(logDir, `${this.prefix}-${hour}.log`);
+      this.stream = fs.createWriteStream(filePath, { flags: 'a' });
+    }
+    return this.stream;
+  }
+
+  log(info: Record<string, unknown>, callback: () => void): void {
+    const msgSymbol = Symbol.for('message');
+    const output = ((info as Record<string | symbol, unknown>)[msgSymbol] as string) || '';
+
+    // Keyword filter: skip lines that don't match any keyword
+    if (this.keywords) {
+      const lower = output.toLowerCase();
+      const match = this.keywords.some(kw => lower.includes(kw));
+      if (!match) {
+        callback();
+        return;
+      }
+    }
+
+    const stream = this.ensureStream();
+    stream.write(output + '\n');
+    callback();
+  }
+
+  close(): void {
+    if (this.stream) {
+      this.stream.end();
+      this.stream = null;
+    }
   }
 }
 
-/**
- * Format timestamp as YYYY-MM-DD HH:mm:ss
- */
-function formatTimestamp(): string {
-  const now = new Date();
+// ============================================================
+// Trading keywords for filtered log
+// ============================================================
 
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const hours = String(now.getHours()).padStart(2, '0');
-  const minutes = String(now.getMinutes()).padStart(2, '0');
-  const seconds = String(now.getSeconds()).padStart(2, '0');
+const TRADING_KEYWORDS = [
+  '[signal', '[trade', '[settle', '[position',
+  '[skip]', '[window]', '[entry]', '[order',
+  'confidence', 'execute', 'settlement',
+  'realized', 'direction', 'entry price',
+  '[w1]', '[w2]', '[w3]', '[risk]',
+  'capital_deployed', 'edge', 'kelly',
+];
 
-  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+// ============================================================
+// Create Winston Logger
+// ============================================================
+
+const logger = winston.createLogger({
+  level: LOG_LEVEL,
+  format: combine(
+    errors({ stack: true }),
+    timestamp({ format: 'YYYY-MM-DD HH:mm:ss.SSS' }),
+    logFormat,
+  ),
+  transports: [
+    // 1. Console (colorized)
+    new winston.transports.Console({
+      format: combine(
+        colorize(),
+        timestamp({ format: 'YYYY-MM-DD HH:mm:ss.SSS' }),
+        logFormat,
+      ),
+    }),
+
+    // 2. Full system log: weather-YYYY-MM-DD-HH.log
+    new HourlyFileTransport({ prefix: 'weather' }),
+
+    // 3. Trading only: trading-YYYY-MM-DD-HH.log
+    new HourlyFileTransport({ prefix: 'trading', keywords: TRADING_KEYWORDS }),
+
+    // 4. Errors only: error-YYYY-MM-DD-HH.log
+    new HourlyFileTransport({ prefix: 'error', level: 'error' }),
+  ],
+});
+
+// ============================================================
+// Log File Helper Functions (for API access)
+// ============================================================
+
+export function listLogFiles(prefix?: string): string[] {
+  try {
+    const files = fs.readdirSync(logDir)
+      .filter(f => f.endsWith('.log'))
+      .filter(f => !prefix || f.startsWith(prefix + '-'))
+      .sort();
+    return files;
+  } catch {
+    return [];
+  }
 }
 
-/**
- * Format log message
- * Format: [YYYY-MM-DD HH:mm:ss] [LEVEL] [module] message
- */
-function formatMessage(level: string, module: string, message: string): string {
-  const timestamp = formatTimestamp();
-  return `[${timestamp}] [${level}] [${module}] ${message}`;
+export function readLogFile(filename: string, lines = 200): string[] {
+  const sanitized = path.basename(filename);
+  if (!sanitized.endsWith('.log')) return [];
+  const filePath = path.join(logDir, sanitized);
+  if (!path.resolve(filePath).startsWith(path.resolve(logDir))) return [];
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const allLines = content.split('\n').filter((l: string) => l.trim());
+    return allLines.slice(-lines);
+  } catch {
+    return [];
+  }
 }
 
-/**
- * Serialize arguments for logging
- */
-function serializeArgs(args: unknown[]): string {
-  if (args.length === 0) return '';
-
-  const serialized = args.map(arg => {
-    if (arg === null) return 'null';
-    if (arg === undefined) return 'undefined';
-    if (typeof arg === 'string') return arg;
-    if (typeof arg === 'number') return String(arg);
-    if (typeof arg === 'boolean') return String(arg);
-    if (arg instanceof Error) {
-      return `${arg.name}: ${arg.message}\n${arg.stack || ''}`;
-    }
-
-    try {
-      return JSON.stringify(arg, null, 2);
-    } catch {
-      return String(arg);
-    }
-  });
-
-  return ' ' + serialized.join(' ');
+export function searchLogFile(filename: string, keyword: string, limit = 100): string[] {
+  const sanitized = path.basename(filename);
+  if (!sanitized.endsWith('.log')) return [];
+  const filePath = path.join(logDir, sanitized);
+  if (!path.resolve(filePath).startsWith(path.resolve(logDir))) return [];
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const lower = keyword.toLowerCase();
+    const matches = content.split('\n')
+      .filter((l: string) => l.toLowerCase().includes(lower));
+    return matches.slice(-limit);
+  } catch {
+    return [];
+  }
 }
 
-/**
- * Create a logger instance for a specific module
- *
- * @param module - Module name (e.g., 'forecast', 'trading', 'api')
- * @returns Logger instance with debug/info/warn/error methods
- */
-export function createLogger(module: string): Logger {
-  const currentLevel = getLogLevel();
-
-  const log = (level: LogLevel, levelName: string, message: string, args: unknown[]): void => {
-    if (level < currentLevel) {
-      return; // Skip if below current log level
-    }
-
-    const formattedMessage = formatMessage(levelName, module, message);
-    const serializedArgs = serializeArgs(args);
-    const fullMessage = formattedMessage + serializedArgs;
-
-    switch (level) {
-      case LogLevel.DEBUG:
-      case LogLevel.INFO:
-        console.log(fullMessage);
-        break;
-      case LogLevel.WARN:
-        console.warn(fullMessage);
-        break;
-      case LogLevel.ERROR:
-        console.error(fullMessage);
-        break;
-    }
-  };
-
-  return {
-    debug(message: string, ...args: unknown[]): void {
-      log(LogLevel.DEBUG, 'DEBUG', message, args);
-    },
-
-    info(message: string, ...args: unknown[]): void {
-      log(LogLevel.INFO, 'INFO', message, args);
-    },
-
-    warn(message: string, ...args: unknown[]): void {
-      log(LogLevel.WARN, 'WARN', message, args);
-    },
-
-    error(message: string, ...args: unknown[]): void {
-      log(LogLevel.ERROR, 'ERROR', message, args);
-    },
-  };
-}
-
-/**
- * Default logger instance (for general use)
- */
-export const logger = createLogger('system');
+export default logger;

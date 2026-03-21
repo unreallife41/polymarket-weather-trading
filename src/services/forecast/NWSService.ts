@@ -2,6 +2,7 @@
 // NWS API Integration for US Cities
 // ============================================================
 
+import logger from '../../utils/logger';
 import { CityConfig, ForecastResult } from '../../types';
 import { config } from '../../config';
 
@@ -65,7 +66,7 @@ export async function fetchForecast(
       });
 
       if (!pointsRes.ok) {
-        console.warn(`[NWS] Failed to fetch gridpoint for ${city.name}: ${pointsRes.status}`);
+        logger.warn('[NWS] Failed to fetch gridpoint', { city: city.name, status: pointsRes.status });
         return null;
       }
 
@@ -88,7 +89,7 @@ export async function fetchForecast(
     });
 
     if (!forecastRes.ok) {
-      console.warn(`[NWS] Failed to fetch forecast for ${city.name}: ${forecastRes.status}`);
+      logger.warn('[NWS] Failed to fetch forecast', { city: city.name, status: forecastRes.status });
       return null;
     }
 
@@ -111,7 +112,7 @@ export async function fetchForecast(
     }
 
     if (maxTemp === null) {
-      console.warn(`[NWS] No daytime period found for ${city.name} on ${targetDate}`);
+      logger.warn('[NWS] No daytime period found', { city: city.name, targetDate });
       return null;
     }
 
@@ -129,7 +130,7 @@ export async function fetchForecast(
 
     return result;
   } catch (error) {
-    console.warn(`[NWS] Error fetching forecast for ${city.name}:`, error);
+    logger.warn('[NWS] Error fetching forecast', { city: city.name, error: (error as Error).message });
     return null;
   }
 }

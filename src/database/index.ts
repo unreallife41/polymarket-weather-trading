@@ -5,6 +5,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const Database = require('better-sqlite3');
+import logger from '../utils/logger';
 import {
   TradingSignal,
   TradeRecord,
@@ -54,7 +55,7 @@ export function initDatabase(dbPath: string): any {
   const schema = fs.readFileSync(schemaPath, 'utf-8');
   db.exec(schema);
 
-  console.log(`[Database] Initialized at ${dbPath}`);
+  logger.info('[Database] Initialized', { path: dbPath });
   return db;
 }
 
@@ -76,7 +77,7 @@ export function closeDb(): void {
   if (db) {
     db.close();
     db = null;
-    console.log('[Database] Connection closed');
+    logger.info('[Database] Connection closed');
   }
 }
 
