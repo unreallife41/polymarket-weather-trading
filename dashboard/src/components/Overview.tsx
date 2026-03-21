@@ -1,0 +1,211 @@
+import { useApi } from '../hooks/useApi';
+
+interface PortfolioData {
+  totalCapital: number;
+  deployedCapital: number;
+  availableCapital: number;
+  openPositions: number;
+  totalPnl: number;
+  winRate: number;
+  winCount: number;
+  lossCount: number;
+  totalTrades: number;
+}
+
+interface RiskData {
+  totalExposure: number;
+  maxTotalExposure: number;
+  exposureUtilization: number;
+  dailyPnl: number;
+  maxDailyLoss: number;
+  openPositions: number;
+  maxConcurrentPositions: number;
+  checks: {
+    totalExposureOk: boolean;
+    dailyLossOk: boolean;
+    positionCountOk: boolean;
+  };
+  status: string;
+}
+
+export default function Overview() {
+  const { data: portfolioData, loading: portfolioLoading, error: portfolioError } = useApi<PortfolioData>(
+    '/api/portfolio',
+    10000
+  );
+
+  const { data: riskData, loading: riskLoading, error: riskError } = useApi<RiskData>(
+    '/api/risk',
+    10000
+  );
+
+  if (portfolioLoading || riskLoading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+      </div>
+    );
+  }
+
+  if (portfolioError || riskError) {
+    return (
+      <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-4 text-red-400">
+        Error loading data: {portfolioError || riskError}
+      </div>
+    );
+  }
+
+  if (!portfolioData || !riskData) {
+    return (
+      <div className="text-[#94a3b8] text-center py-12">
+        No data available
+      </div>
+    );
+  }
+
+  const dailyPnlColor = portfolioData.totalPnl >= 0 ? 'text-green-400' : 'text-red-400';
+  const dailyPnlSign = portfolioData.totalPnl >= 0 ? '+' : '';
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Total Capital</div>
+          <div className="text-[#f1f5f9] text-3xl font-bold">
+            ${portfolioData.totalCapital.toFixed(2)}
+          </div>
+          <div className="text-[#94a3b8] text-xs mt-2">
+            Available: ${portfolioData.availableCapital.toFixed(2)}
+          </div>
+        </div>
+
+        <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Open Positions</div>
+          <div className="text-[#f1f5f9] text-3xl font-bold">
+            {portfolioData.openPositions}
+          </div>
+          <div className="text-[#94a3b8] text-xs mt-2">
+            Deployed: ${portfolioData.deployedCapital.toFixed(2)}
+          </div>
+        </div>
+
+        <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Today's PnL</div>
+          <div className={`text-3xl font-bold ${dailyPnlColor}`}>
+            {dailyPnlSign}${Math.abs(portfolioData.totalPnl).toFixed(2)}
+          </div>
+          <div className="text-[#94a3b8] text-xs mt-2">
+            Daily Limit: ${Math.abs(riskData.maxDailyLoss).toFixed(2)}
+          </div>
+        </div>
+
+        <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Win Rate</div>
+          <div className="text-[#f1f5f9] text-3xl font-bold">
+            {portfolioData.winRate.toFixed(1)}%
+          </div>
+          <div className="text-[#94a3b8] text-xs mt-2">
+            {portfolioData.winCount}W / {portfolioData.lossCount}L ({portfolioData.totalTrades} total)
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+        <h3 className="text-[#f1f5f9] text-lg font-semibold mb-4">Risk Status</h3>
+
+        <div className="space-y-4">
+          <div>
+            <div className="flex justify-between text-sm mb-2">
+              <span className="text-[#94a3b8]">Exposure Utilization</span>
+              <span className="text-[#f1f5f9] font-medium">
+                {(riskData.exposureUtilization * 100).toFixed(1)}%
+              </span>
+            </div>
+            <div className="w-full bg-[#0f172a] rounded-full h-3 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  riskData.exposureUtilization > 0.8
+                    ? 'bg-red-500'
+                    : riskData.exposureUtilization > 0.6
+                    ? 'bg-yellow-500'
+                    : 'bg-green-500'
+                }`}
+                style={{ width: `${Math.min(100, riskData.exposureUtilization * 100)}%` }}
+              ></div>
+            </div>
+            <div className="text-xs text-[#94a3b8] mt-1">
+              ${riskData.totalExposure.toFixed(2)} / ${riskData.maxTotalExposure.toFixed(2)}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex justify-between text-sm mb-2">
+              <span className="text-[#94a3b8]">Daily Loss Usage</span>
+              <span className="text-[#f1f5f9] font-medium">
+                {((Math.abs(riskData.dailyPnl) / Math.abs(riskData.maxDailyLoss)) * 100).toFixed(1)}%
+              </span>
+            </div>
+            <div className="w-full bg-[#0f172a] rounded-full h-3 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  riskData.dailyPnl < 0
+                    ? Math.abs(riskData.dailyPnl) / Math.abs(riskData.maxDailyLoss) > 0.8
+                      ? 'bg-red-500'
+                      : 'bg-yellow-500'
+                    : 'bg-green-500'
+                }`}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    (Math.abs(riskData.dailyPnl) / Math.abs(riskData.maxDailyLoss)) * 100
+                  )}%`,
+                }}
+              ></div>
+            </div>
+            <div className="text-xs text-[#94a3b8] mt-1">
+              ${riskData.dailyPnl.toFixed(2)} / ${riskData.maxDailyLoss.toFixed(2)} limit
+            </div>
+          </div>
+
+          <div>
+            <div className="flex justify-between text-sm mb-2">
+              <span className="text-[#94a3b8]">Position Count</span>
+              <span className="text-[#f1f5f9] font-medium">
+                {riskData.openPositions} / {riskData.maxConcurrentPositions}
+              </span>
+            </div>
+            <div className="w-full bg-[#0f172a] rounded-full h-3 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  riskData.openPositions / riskData.maxConcurrentPositions > 0.8
+                    ? 'bg-red-500'
+                    : riskData.openPositions / riskData.maxConcurrentPositions > 0.6
+                    ? 'bg-yellow-500'
+                    : 'bg-blue-500'
+                }`}
+                style={{
+                  width: `${(riskData.openPositions / riskData.maxConcurrentPositions) * 100}%`,
+                }}
+              ></div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-3 border-t border-[#334155]">
+            <span className="text-[#94a3b8] text-sm">Overall Status</span>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                riskData.status === 'healthy'
+                  ? 'bg-green-500/20 text-green-400'
+                  : riskData.status === 'warning'
+                  ? 'bg-yellow-500/20 text-yellow-400'
+                  : 'bg-red-500/20 text-red-400'
+              }`}
+            >
+              {riskData.status.toUpperCase()}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
