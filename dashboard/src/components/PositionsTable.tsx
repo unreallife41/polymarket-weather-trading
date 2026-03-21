@@ -13,12 +13,17 @@ interface Position {
   avgEntryPrice: number;
   totalCost: number;
   status: string;
+  realizedPnl: number | null;
+  currentPrice: number | null;
+  unrealizedPnl: number | null;
+  priceUpdatedAt: string | null;
   openedAt: string;
+  settledAt: string | null;
   expiresAt: string;
 }
 
 export default function PositionsTable() {
-  const { data: positions, loading, error } = useApi<Position[]>('/api/positions', 10000);
+  const { data: positions, loading, error } = useApi<Position[]>('/api/positions?status=all', 10000);
 
   if (loading && !positions) {
     return (
@@ -39,7 +44,7 @@ export default function PositionsTable() {
   if (!positions || positions.length === 0) {
     return (
       <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-12 text-center text-[#94a3b8]">
-        No open positions
+        No positions
       </div>
     );
   }
@@ -59,8 +64,9 @@ export default function PositionsTable() {
 
   const getStatusBadge = (status: string): string => {
     if (status === 'open') return 'bg-green-500/20 text-green-400';
+    if (status === 'settled_win') return 'bg-emerald-500/20 text-emerald-400';
+    if (status === 'settled_loss') return 'bg-red-500/20 text-red-400';
     if (status === 'pending') return 'bg-yellow-500/20 text-yellow-400';
-    if (status === 'closing') return 'bg-orange-500/20 text-orange-400';
     return 'bg-gray-500/20 text-gray-400';
   };
 
@@ -121,6 +127,12 @@ export default function PositionsTable() {
               <th className="px-4 py-3 text-right text-xs font-semibold text-[#94a3b8] uppercase tracking-wider">
                 Total Cost
               </th>
+              <th className="px-4 py-3 text-right text-xs font-semibold text-[#94a3b8] uppercase tracking-wider">
+                Current
+              </th>
+              <th className="px-4 py-3 text-right text-xs font-semibold text-[#94a3b8] uppercase tracking-wider">
+                PnL
+              </th>
               <th className="px-4 py-3 text-left text-xs font-semibold text-[#94a3b8] uppercase tracking-wider">
                 Status
               </th>
@@ -178,13 +190,42 @@ export default function PositionsTable() {
                   <td className="px-4 py-3 text-sm text-[#f1f5f9] text-right font-medium whitespace-nowrap">
                     ${position.totalCost.toFixed(2)}
                   </td>
+                  <td className="px-4 py-3 text-sm text-right whitespace-nowrap">
+                    {position.currentPrice != null ? (
+                      <span className={
+                        position.currentPrice >= position.avgEntryPrice
+                          ? 'text-green-400'
+                          : 'text-red-400'
+                      }>
+                        ${position.currentPrice.toFixed(3)}
+                      </span>
+                    ) : (
+                      <span className="text-[#475569]">-</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-sm text-right font-medium whitespace-nowrap">
+                    {(() => {
+                      const pnl = position.status === 'open'
+                        ? position.unrealizedPnl
+                        : position.realizedPnl;
+                      if (pnl == null) return <span className="text-[#475569]">-</span>;
+                      const isPositive = pnl >= 0;
+                      return (
+                        <span className={isPositive ? 'text-green-400' : 'text-red-400'}>
+                          {isPositive ? '+' : ''}{pnl.toFixed(2)}
+                        </span>
+                      );
+                    })()}
+                  </td>
                   <td className="px-4 py-3 whitespace-nowrap">
                     <span
                       className={`px-2 py-1 rounded text-xs font-semibold ${getStatusBadge(
                         position.status
                       )}`}
                     >
-                      {position.status.toUpperCase()}
+                      {position.status === 'settled_win' ? 'WIN' :
+                       position.status === 'settled_loss' ? 'LOSS' :
+                       position.status.toUpperCase()}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-sm text-[#94a3b8] whitespace-nowrap">

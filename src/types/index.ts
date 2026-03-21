@@ -159,6 +159,9 @@ export interface Position {
   totalCost: number;
   status: PositionStatus;
   realizedPnl?: number;
+  currentPrice?: number;
+  unrealizedPnl?: number;
+  priceUpdatedAt?: string;
   openedAt: string;
   settledAt?: string;
   expiresAt: string;

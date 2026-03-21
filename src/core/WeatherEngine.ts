@@ -17,6 +17,7 @@ import {
 import { calculateKellySize } from '../math/kelly';
 import { checkRisk } from './RiskEngine';
 import { settleExpiredPositions } from '../services/settlement/SettlementProcessor';
+import { monitorPositions } from '../services/monitoring/PositionMonitor';
 import {
   insertSignal,
   insertTrade,
@@ -302,11 +303,19 @@ export async function runCycle(): Promise<void> {
     // Step 2: Check capacity before expensive evaluate phase
     const positions = getOpenPositions();
     if (positions.length >= config.risk.maxConcurrentPositions) {
+      // Positions at capacity - run monitoring instead of evaluate/execute
+      // This tracks prices, unrealized PnL, alerts, and refreshes forecasts
+      const monitorResult = await monitorPositions(events);
+
       const duration = ((Date.now() - startTime) / 1000).toFixed(1);
       const snapshot = getPortfolioSnapshot();
-      logger.info('[cycle][summary] Cycle complete (scan-only, positions at capacity)', {
+      logger.info('[cycle][summary] Cycle complete (monitor mode, positions at capacity)', {
         durationSeconds: duration, events: events.length,
         openPositions: positions.length, maxPositions: config.risk.maxConcurrentPositions,
+        priceUpdated: monitorResult.priceUpdated,
+        forecastRefreshed: monitorResult.forecastRefreshed,
+        alerts: monitorResult.alerts,
+        unrealizedPnl: monitorResult.totalUnrealizedPnl.toFixed(2),
         capital: snapshot.totalCapital.toFixed(2),
         deployed: snapshot.deployedCapital.toFixed(2),
         available: snapshot.availableCapital.toFixed(2),

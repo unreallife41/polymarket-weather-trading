@@ -55,6 +55,9 @@ export function initDatabase(dbPath: string): any {
   const schema = fs.readFileSync(schemaPath, 'utf-8');
   db.exec(schema);
 
+  // Schema migrations for existing databases
+  runMigrations(db);
+
   logger.info('[Database] Initialized', { path: dbPath });
   return db;
 }
@@ -78,6 +81,29 @@ export function closeDb(): void {
     db.close();
     db = null;
     logger.info('[Database] Connection closed');
+  }
+}
+
+// ============================================================
+// Migrations
+// ============================================================
+
+function runMigrations(database: any): void {
+  // Helper: check if column exists
+  const hasColumn = (table: string, column: string): boolean => {
+    const cols = database.pragma(`table_info(${table})`) as any[];
+    return cols.some((c: any) => c.name === column);
+  };
+
+  // Migration: add position monitoring columns
+  if (!hasColumn('positions', 'current_price')) {
+    database.exec('ALTER TABLE positions ADD COLUMN current_price REAL');
+  }
+  if (!hasColumn('positions', 'unrealized_pnl')) {
+    database.exec('ALTER TABLE positions ADD COLUMN unrealized_pnl REAL');
+  }
+  if (!hasColumn('positions', 'price_updated_at')) {
+    database.exec('ALTER TABLE positions ADD COLUMN price_updated_at TEXT');
   }
 }
 
@@ -391,6 +417,25 @@ export function getOpenPositions(): Position[] {
 
   const rows = stmt.all() as any[];
   return rows.map(mapRowToPosition);
+}
+
+/**
+ * Update position with current market price and unrealized PnL
+ */
+export function updatePositionPrice(
+  positionId: string,
+  currentPrice: number,
+  unrealizedPnl: number
+): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    UPDATE positions
+    SET current_price = ?, unrealized_pnl = ?, price_updated_at = datetime('now')
+    WHERE position_id = ?
+  `);
+
+  stmt.run(currentPrice, unrealizedPnl, positionId);
 }
 
 /**
@@ -813,6 +858,9 @@ function mapRowToPosition(row: any): Position {
     totalCost: row.total_cost,
     status: row.status,
     realizedPnl: row.realized_pnl,
+    currentPrice: row.current_price,
+    unrealizedPnl: row.unrealized_pnl,
+    priceUpdatedAt: row.price_updated_at,
     openedAt: row.opened_at,
     settledAt: row.settled_at,
     expiresAt: row.expires_at,
@@ -840,6 +888,7 @@ export default {
   getAllTrades,
   insertPosition,
   updatePositionStatus,
+  updatePositionPrice,
   getOpenPositions,
   getExpiredPositions,
   getOpenTradeByMarket,

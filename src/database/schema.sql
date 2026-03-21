@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS positions (
   total_cost REAL NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
   realized_pnl REAL,
+  current_price REAL,
+  unrealized_pnl REAL,
+  price_updated_at TEXT,
   opened_at TEXT NOT NULL DEFAULT (datetime('now')),
   settled_at TEXT,
   expires_at TEXT NOT NULL
