@@ -25,6 +25,7 @@ export const CITIES: Record<string, CityConfig> = {
   'Chongqing':     { name: 'Chongqing',     icao: 'ZUCK', lat: 29.7192,  lon: 106.6413,  tz: 'Asia/Shanghai',          unit: 'C', region: 'asia',    primarySource: 'openweather', backupSource: 'qweather' },
   'Shenzhen':      { name: 'Shenzhen',      icao: 'ZGSZ', lat: 22.6393,  lon: 113.8107,  tz: 'Asia/Shanghai',          unit: 'C', region: 'asia',    primarySource: 'openweather', backupSource: 'qweather' },
   'Wuhan':         { name: 'Wuhan',         icao: 'ZHHH', lat: 30.7838,  lon: 114.2081,  tz: 'Asia/Shanghai',          unit: 'C', region: 'asia',    primarySource: 'openweather', backupSource: 'qweather' },
+  'Chengdu':       { name: 'Chengdu',       icao: 'ZUUU', lat: 30.5728,  lon: 103.9422,  tz: 'Asia/Shanghai',          unit: 'C', region: 'asia',    primarySource: 'openweather', backupSource: 'qweather' },
   'Lucknow':       { name: 'Lucknow',       icao: 'VILK', lat: 26.7606,  lon: 80.8893,   tz: 'Asia/Kolkata',           unit: 'C', region: 'asia',    primarySource: 'openweather', backupSource: 'qweather' },
 
   // === Europe Cities (OpenWeather primary, °C) ===
@@ -70,6 +71,7 @@ const SLUG_MAP: Record<string, string> = {
   'chongqing': 'Chongqing',
   'shenzhen': 'Shenzhen',
   'wuhan': 'Wuhan',
+  'chengdu': 'Chengdu',
   'lucknow': 'Lucknow',
   'london': 'London',
   'munich': 'Munich',

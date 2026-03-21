@@ -573,9 +573,9 @@ function evaluateW2(
   // Calculate edge
   const edgeCents = calculateEdge(forecastProbability, noPrice);
 
-  // Check edge is positive (skip negative-edge signals early)
-  if (edgeCents < 0) {
-    logger.debug('[w2][skip] Negative edge', { ...ctx, edgeCents: edgeCents.toFixed(2) });
+  // Check edge meets minimum (skip low/negative-edge signals)
+  if (edgeCents < config.w2.minEdgeCents) {
+    logger.debug('[w2][skip] Edge below minimum', { ...ctx, edgeCents: edgeCents.toFixed(2), minEdge: config.w2.minEdgeCents });
     return null;
   }
 

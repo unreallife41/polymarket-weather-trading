@@ -17,6 +17,7 @@ import {
   getPortfolioSnapshot,
   getPositionsByCity,
   getDailyPnl,
+  getDb,
 } from '../database';
 import { config } from '../config';
 import { CITIES } from '../config/cities';
@@ -431,6 +432,43 @@ export function createApp(): express.Application {
         lines: searchLogFile(filename, keyword, limit),
       });
     } catch (error) {
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Data Management
+  // ============================================================
+
+  /**
+   * POST /api/data/reset
+   * Reset all trading data (positions, trades, signals, snapshots)
+   * Preserves calibration and forecast history
+   */
+  app.post('/api/data/reset', (req: Request, res: Response) => {
+    try {
+      const db = getDb();
+      const confirm = req.query.confirm as string;
+      if (confirm !== 'yes') {
+        return res.status(400).json({
+          error: 'Add ?confirm=yes to confirm data reset',
+          warning: 'This will delete all positions, trades, and signals',
+        });
+      }
+
+      db.exec('DELETE FROM positions');
+      db.exec('DELETE FROM trades');
+      db.exec('DELETE FROM signals');
+      db.exec('DELETE FROM portfolio_snapshots');
+
+      logger.warn('[API] Database reset: cleared positions, trades, signals, snapshots');
+      res.json({
+        success: true,
+        message: 'Trading data reset. Calibration and forecast history preserved.',
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      logger.error('[API] Error in /api/data/reset', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });

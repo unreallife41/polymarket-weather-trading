@@ -98,11 +98,18 @@ function checkPortfolioRisk(signal: TradingSignal): RiskCheck {
  */
 function checkCityRisk(signal: TradingSignal): RiskCheck {
   const cityPositions = getPositionsByCity(signal.city);
+  const openCityPositions = cityPositions.filter(p => p.status === 'open');
 
-  // Check 1: City exposure limit
-  const cityExposure = cityPositions
-    .filter(p => p.status === 'open')
-    .reduce((sum, p) => sum + p.totalCost, 0);
+  // Check 1: Per-city position count limit
+  if (openCityPositions.length >= config.risk.maxPositionsPerCity) {
+    return {
+      passed: false,
+      reason: `City position limit reached for ${signal.city} (${openCityPositions.length}/${config.risk.maxPositionsPerCity})`,
+    };
+  }
+
+  // Check 2: City exposure limit
+  const cityExposure = openCityPositions.reduce((sum, p) => sum + p.totalCost, 0);
 
   if (cityExposure + signal.recommendedSize > config.risk.maxCityExposure) {
     return {
@@ -111,7 +118,7 @@ function checkCityRisk(signal: TradingSignal): RiskCheck {
     };
   }
 
-  // Check 2: Consecutive losses for this city
+  // Check 3: Consecutive losses for this city
   const recentCityTrades = getTradesByStrategy(signal.strategy).filter(
     t => t.city === signal.city && (t.status === 'settled_win' || t.status === 'settled_loss')
   );
