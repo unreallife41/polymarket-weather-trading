@@ -1,3 +1,4 @@
+import { useState, useMemo } from 'react';
 import { useApi } from '../hooks/useApi';
 
 interface Position {
@@ -22,8 +23,13 @@ interface Position {
   expiresAt: string;
 }
 
+type StatusFilter = 'all' | 'open' | 'settled';
+const PAGE_SIZE = 20;
+
 export default function PositionsTable() {
   const { data: positions, loading, error } = useApi<Position[]>('/api/positions?status=all', 10000);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [currentPage, setCurrentPage] = useState(1);
 
   if (loading && !positions) {
     return (
@@ -40,6 +46,32 @@ export default function PositionsTable() {
       </div>
     );
   }
+
+  // Compute counts and filtered data
+  const counts = useMemo(() => {
+    if (!positions) return { all: 0, open: 0, settled: 0 };
+    return {
+      all: positions.length,
+      open: positions.filter(p => p.status === 'open').length,
+      settled: positions.filter(p => p.status.startsWith('settled')).length,
+    };
+  }, [positions]);
+
+  const filtered = useMemo(() => {
+    if (!positions) return [];
+    if (statusFilter === 'open') return positions.filter(p => p.status === 'open');
+    if (statusFilter === 'settled') return positions.filter(p => p.status.startsWith('settled'));
+    return positions;
+  }, [positions, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageData = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  const handleFilterChange = (f: StatusFilter) => {
+    setStatusFilter(f);
+    setCurrentPage(1);
+  };
 
   if (!positions || positions.length === 0) {
     return (
@@ -97,8 +129,39 @@ export default function PositionsTable() {
     });
   };
 
+  const filterTabs: { key: StatusFilter; label: string; count: number }[] = [
+    { key: 'all', label: 'All', count: counts.all },
+    { key: 'open', label: 'Open', count: counts.open },
+    { key: 'settled', label: 'Settled', count: counts.settled },
+  ];
+
   return (
     <div className="bg-[#1e293b] border border-[#334155] rounded-lg overflow-hidden">
+      {/* Filter Tabs */}
+      <div className="flex items-center gap-1 px-4 pt-3 pb-2 border-b border-[#334155]">
+        {filterTabs.map(tab => (
+          <button
+            key={tab.key}
+            onClick={() => handleFilterChange(tab.key)}
+            className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors ${
+              statusFilter === tab.key
+                ? 'bg-blue-500/20 text-blue-400'
+                : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0f172a]/50'
+            }`}
+          >
+            {tab.label}
+            <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[#0f172a] text-[10px]">
+              {tab.count}
+            </span>
+          </button>
+        ))}
+        <span className="ml-auto text-xs text-[#475569]">
+          {filtered.length > 0
+            ? `${(safePage - 1) * PAGE_SIZE + 1}-${Math.min(safePage * PAGE_SIZE, filtered.length)} of ${filtered.length}`
+            : '0 positions'}
+        </span>
+      </div>
+
       <div className="overflow-x-auto">
         <table className="w-full">
           <thead className="bg-[#0f172a] border-b border-[#334155]">
@@ -145,7 +208,7 @@ export default function PositionsTable() {
             </tr>
           </thead>
           <tbody className="divide-y divide-[#334155]">
-            {positions.map((position) => {
+            {pageData.map((position) => {
               const expiringSoon = isExpiringSoon(position.expiresAt);
               return (
                 <tr
@@ -251,6 +314,52 @@ export default function PositionsTable() {
           </tbody>
         </table>
       </div>
+
+      {/* Pagination */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between px-4 py-3 border-t border-[#334155]">
+          <button
+            onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+            disabled={safePage <= 1}
+            className="px-3 py-1.5 rounded text-xs font-semibold bg-[#0f172a] text-[#94a3b8] hover:text-[#f1f5f9] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            Prev
+          </button>
+          <div className="flex items-center gap-1">
+            {Array.from({ length: totalPages }, (_, i) => i + 1)
+              .filter(p => p === 1 || p === totalPages || Math.abs(p - safePage) <= 2)
+              .reduce<(number | '...')[]>((acc, p, idx, arr) => {
+                if (idx > 0 && p - (arr[idx - 1] as number) > 1) acc.push('...');
+                acc.push(p);
+                return acc;
+              }, [])
+              .map((item, idx) =>
+                item === '...' ? (
+                  <span key={`ellipsis-${idx}`} className="px-2 text-xs text-[#475569]">...</span>
+                ) : (
+                  <button
+                    key={item}
+                    onClick={() => setCurrentPage(item as number)}
+                    className={`w-8 h-8 rounded text-xs font-semibold transition-colors ${
+                      safePage === item
+                        ? 'bg-blue-500/20 text-blue-400'
+                        : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0f172a]/50'
+                    }`}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+          </div>
+          <button
+            onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+            disabled={safePage >= totalPages}
+            className="px-3 py-1.5 rounded text-xs font-semibold bg-[#0f172a] text-[#94a3b8] hover:text-[#f1f5f9] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            Next
+          </button>
+        </div>
+      )}
     </div>
   );
 }
