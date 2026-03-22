@@ -476,13 +476,24 @@ export function getPositionsByCity(city: string): Position[] {
 export function getExpiredPositions(): Position[] {
   if (!db) throw new Error('Database not initialized');
 
+  // Compare using JS-computed ISO string to avoid SQLite datetime() parsing issues.
+  // We strip trailing 'Z' and 'T' to ensure consistent SQLite text comparison.
+  const nowIso = new Date().toISOString().replace('T', ' ').replace('Z', '');
+
   const stmt = db.prepare(`
     SELECT * FROM positions
-    WHERE status = 'open' AND datetime(expires_at) <= datetime('now')
+    WHERE status = 'open' AND replace(replace(expires_at, 'T', ' '), 'Z', '') <= ?
     ORDER BY expires_at ASC
   `);
 
-  const rows = stmt.all() as any[];
+  const rows = stmt.all(nowIso) as any[];
+
+  if (rows.length > 0) {
+    logger.info('[settlement] getExpiredPositions found candidates', {
+      count: rows.length, nowIso, firstExpiry: rows[0].expires_at,
+    });
+  }
+
   return rows.map(mapRowToPosition);
 }
 
