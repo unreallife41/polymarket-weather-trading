@@ -48,9 +48,14 @@ export function calculateKellySize(input: KellyInput): KellySizing {
     minOrderSize = 1,
   } = input;
 
-  // Validation
+  // Validation: if bankroll is zero or negative, return zero size (don't crash)
   if (bankroll <= 0) {
-    throw new Error('Bankroll must be positive');
+    return {
+      size: 0,
+      kellyFraction: 0,
+      adjustedFraction: 0,
+      limitReason: `No available capital (bankroll=$${bankroll.toFixed(2)})`,
+    };
   }
 
   if (marketPrice < 0 || marketPrice > 1) {

@@ -21,6 +21,16 @@ import { ForecastSource } from '../../types';
 // ============================================================
 
 /**
+ * Box-Muller transform: generate a standard normal random variate N(0,1)
+ */
+function normalRandom(): number {
+  let u = 0, v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+}
+
+/**
  * Determine if actual temperature falls in the bucket.
  * Parses bucket_label to determine bucket type and boundaries.
  *
@@ -111,9 +121,13 @@ export async function settleExpiredPositions(): Promise<{
       }
 
       // Determine settlement temperature
-      // Simulation mode: use the forecast stored at trade time, rounded to whole degree
+      // Simulation mode: add Gaussian noise to forecast to simulate realistic forecast error.
+      // Without noise, forecast === settlement temp → 100% win rate (circular logic).
+      // Noise sigma = trade's forecast sigma (captures actual uncertainty at trade time).
       const forecastMax = trade.forecastMax || 0;
-      const settlementTemp = Math.round(forecastMax);
+      const forecastSigma = trade.forecastSigma || 2.0;
+      const noise = normalRandom() * forecastSigma;
+      const settlementTemp = Math.round(forecastMax + noise);
 
       // Determine if actual temp falls in the bucket (YES outcome)
       const yesOutcome = isActualInBucket(
@@ -171,6 +185,8 @@ export async function settleExpiredPositions(): Promise<{
         bucket: position.bucketLabel,
         settlementTemp,
         forecastMax: forecastMax.toFixed(1),
+        noise: noise.toFixed(2),
+        sigma: forecastSigma.toFixed(2),
         yesOutcome,
         side: position.side,
         result: status,

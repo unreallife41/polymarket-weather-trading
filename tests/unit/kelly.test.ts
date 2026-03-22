@@ -67,8 +67,16 @@ describe('calculateKellySize', () => {
     expect(result.kellyFraction).toBeCloseTo(0.5, 3);
   });
 
-  test('throws on zero bankroll', () => {
-    expect(() => calculateKellySize({ ...defaultInput, bankroll: 0 })).toThrow();
+  test('returns zero size on zero bankroll (graceful handling)', () => {
+    const result = calculateKellySize({ ...defaultInput, bankroll: 0 });
+    expect(result.size).toBe(0);
+    expect(result.limitReason).toContain('No available capital');
+  });
+
+  test('returns zero size on negative bankroll (graceful handling)', () => {
+    const result = calculateKellySize({ ...defaultInput, bankroll: -100 });
+    expect(result.size).toBe(0);
+    expect(result.limitReason).toContain('No available capital');
   });
 
   test('throws on invalid market price', () => {

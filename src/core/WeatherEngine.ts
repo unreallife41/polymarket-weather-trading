@@ -150,9 +150,35 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
   logger.info('[WeatherEngine] Executing trading signals...');
   const trades: TradeRecord[] = [];
 
-  const portfolio = getPortfolioSnapshot();
-
   for (const signal of signals) {
+    // Refresh portfolio snapshot EACH iteration to reflect capital used by prior trades
+    const portfolio = getPortfolioSnapshot();
+
+    // Capital guard: stop if no capital available
+    if (portfolio.availableCapital < config.sizing.minOrderSize) {
+      logger.info('[execute][stop] No capital available, stopping execution', {
+        availableCapital: portfolio.availableCapital.toFixed(2),
+        minOrderSize: config.sizing.minOrderSize,
+        tradesExecuted: trades.length,
+        remainingSignals: signals.length - signals.indexOf(signal),
+      });
+      // Reject remaining signals
+      markSignalRejected(signal.signalId, 'Insufficient capital');
+      continue;
+    }
+
+    // Deployment ratio guard: stop if >95% deployed
+    const deploymentRatio = portfolio.deployedCapital / portfolio.totalCapital;
+    if (deploymentRatio > 0.95) {
+      logger.info('[execute][stop] Deployment ratio exceeded 95%, stopping', {
+        deployedCapital: portfolio.deployedCapital.toFixed(2),
+        totalCapital: portfolio.totalCapital.toFixed(2),
+        deploymentRatio: (deploymentRatio * 100).toFixed(1) + '%',
+      });
+      markSignalRejected(signal.signalId, `Deployment ratio ${(deploymentRatio * 100).toFixed(0)}% > 95%`);
+      continue;
+    }
+
     // Save signal to database
     insertSignal(signal);
 
@@ -320,6 +346,22 @@ export async function runCycle(): Promise<void> {
   const startTime = Date.now();
 
   try {
+    // Step -1: Capital reconciliation guard
+    const preSnapshot = getPortfolioSnapshot();
+    const expectedTotal = preSnapshot.totalCapital + preSnapshot.totalPnl;
+    const actualTotal = preSnapshot.deployedCapital + preSnapshot.availableCapital;
+    const drift = Math.abs(expectedTotal - actualTotal);
+    if (drift > 1.0) {
+      logger.warn('[cycle][reconciliation] Capital drift detected', {
+        expected: expectedTotal.toFixed(2),
+        actual: actualTotal.toFixed(2),
+        drift: drift.toFixed(2),
+        deployed: preSnapshot.deployedCapital.toFixed(2),
+        available: preSnapshot.availableCapital.toFixed(2),
+        totalPnl: preSnapshot.totalPnl.toFixed(2),
+      });
+    }
+
     // Step 0: Settle expired positions first (frees capacity and capital)
     const settlement = await settleExpiredPositions();
     if (settlement.settled > 0) {
