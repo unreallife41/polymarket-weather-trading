@@ -478,7 +478,7 @@ export function getExpiredPositions(): Position[] {
 
   const stmt = db.prepare(`
     SELECT * FROM positions
-    WHERE status = 'open' AND expires_at <= datetime('now')
+    WHERE status = 'open' AND datetime(expires_at) <= datetime('now')
     ORDER BY expires_at ASC
   `);
 
