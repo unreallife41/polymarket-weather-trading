@@ -31,23 +31,7 @@ export default function PositionsTable() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [currentPage, setCurrentPage] = useState(1);
 
-  if (loading && !positions) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
-      </div>
-    );
-  }
-
-  if (error && !positions) {
-    return (
-      <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-4 text-red-400">
-        Error loading positions: {error}
-      </div>
-    );
-  }
-
-  // Compute counts and filtered data
+  // Hooks must be called before any early returns (React Rules of Hooks)
   const counts = useMemo(() => {
     if (!positions) return { all: 0, open: 0, settled: 0 };
     return {
@@ -72,6 +56,22 @@ export default function PositionsTable() {
     setStatusFilter(f);
     setCurrentPage(1);
   };
+
+  if (loading && !positions) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+      </div>
+    );
+  }
+
+  if (error && !positions) {
+    return (
+      <div className="bg-red-900/20 border border-red-500/50 rounded-lg p-4 text-red-400">
+        Error loading positions: {error}
+      </div>
+    );
+  }
 
   if (!positions || positions.length === 0) {
     return (
