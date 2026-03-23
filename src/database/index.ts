@@ -341,6 +341,27 @@ export function getDailyPnl(date?: string): number {
 }
 
 /**
+ * Get settlement summary grouped by target date
+ */
+export function getSettlementSummary(): { date: string; wins: number; losses: number; pnl: number }[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    SELECT target_date as date,
+           SUM(CASE WHEN status = 'settled_win' THEN 1 ELSE 0 END) as wins,
+           SUM(CASE WHEN status = 'settled_loss' THEN 1 ELSE 0 END) as losses,
+           COALESCE(SUM(realized_pnl), 0) as pnl
+    FROM positions
+    WHERE status LIKE 'settled%'
+    GROUP BY target_date
+    ORDER BY target_date DESC
+    LIMIT 30
+  `);
+
+  return stmt.all() as any[];
+}
+
+/**
  * Get all trades for a specific market
  */
 export function getTradesByMarket(marketId: string): TradeRecord[] {
@@ -527,6 +548,32 @@ export function getAllPositions(limit: number = 100): Position[] {
 
   const rows = stmt.all(limit) as any[];
   return rows.map(mapRowToPosition);
+}
+
+/**
+ * Get positions by status filter, supporting "settled" (both win+loss) and specific statuses
+ */
+export function getPositionsByStatus(status: string, limit: number = 200): Position[] {
+  if (!db) throw new Error('Database not initialized');
+
+  let stmt;
+  if (status === 'settled') {
+    stmt = db.prepare(`
+      SELECT * FROM positions
+      WHERE status LIKE 'settled%'
+      ORDER BY settled_at DESC
+      LIMIT ?
+    `);
+    return (stmt.all(limit) as any[]).map(mapRowToPosition);
+  }
+
+  stmt = db.prepare(`
+    SELECT * FROM positions
+    WHERE status = ?
+    ORDER BY opened_at DESC
+    LIMIT ?
+  `);
+  return (stmt.all(status, limit) as any[]).map(mapRowToPosition);
 }
 
 /**

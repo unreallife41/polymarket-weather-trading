@@ -12,6 +12,13 @@ interface PortfolioData {
   totalTrades: number;
 }
 
+interface SettlementDay {
+  date: string;
+  wins: number;
+  losses: number;
+  pnl: number;
+}
+
 interface RiskData {
   totalExposure: number;
   maxTotalExposure: number;
@@ -40,6 +47,8 @@ export default function Overview() {
     '/api/risk',
     10000
   );
+
+  const { data: settlements } = useApi<SettlementDay[]>('/api/settlements', 30000);
 
   if ((portfolioLoading && !portfolioData) || (riskLoading && !riskData)) {
     return (
@@ -208,6 +217,52 @@ export default function Overview() {
           </div>
         </div>
       </div>
+
+      {/* Settlement History */}
+      {settlements && settlements.length > 0 && (
+        <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+          <h3 className="text-[#f1f5f9] text-lg font-semibold mb-4">Settlement History</h3>
+          <div className="space-y-3">
+            {settlements.map((day) => {
+              const total = day.wins + day.losses;
+              const winRate = total > 0 ? (day.wins / total) * 100 : 0;
+              const isPnlPositive = day.pnl >= 0;
+              return (
+                <div key={day.date} className="flex items-center gap-4 py-2 border-b border-[#334155] last:border-0">
+                  <div className="w-24 text-sm text-[#94a3b8] font-mono">{day.date}</div>
+                  <div className="flex items-center gap-2 w-32">
+                    <span className="text-emerald-400 text-sm font-medium">{day.wins}W</span>
+                    <span className="text-[#475569]">/</span>
+                    <span className="text-red-400 text-sm font-medium">{day.losses}L</span>
+                    <span className="text-[#475569] text-xs">({winRate.toFixed(0)}%)</span>
+                  </div>
+                  <div className="flex-1">
+                    <div className="w-full bg-[#0f172a] rounded-full h-2 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 rounded-full"
+                        style={{ width: `${winRate}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className={`w-24 text-right text-sm font-semibold ${isPnlPositive ? 'text-green-400' : 'text-red-400'}`}>
+                    {isPnlPositive ? '+' : ''}${day.pnl.toFixed(2)}
+                  </div>
+                </div>
+              );
+            })}
+            <div className="flex items-center justify-between pt-3 border-t border-[#334155]">
+              <span className="text-[#94a3b8] text-sm">Total</span>
+              <span className={`text-sm font-semibold ${
+                settlements.reduce((s, d) => s + d.pnl, 0) >= 0 ? 'text-green-400' : 'text-red-400'
+              }`}>
+                {settlements.reduce((s, d) => s + d.pnl, 0) >= 0 ? '+' : ''}
+                ${settlements.reduce((s, d) => s + d.pnl, 0).toFixed(2)}
+                {' '}({settlements.reduce((s, d) => s + d.wins, 0)}W / {settlements.reduce((s, d) => s + d.losses, 0)}L)
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

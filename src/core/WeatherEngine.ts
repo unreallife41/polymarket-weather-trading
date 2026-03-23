@@ -162,9 +162,7 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
         tradesExecuted: trades.length,
         remainingSignals: signals.length - signals.indexOf(signal),
       });
-      // Reject remaining signals
-      markSignalRejected(signal.signalId, 'Insufficient capital');
-      continue;
+      break;
     }
 
     // Deployment ratio guard: stop if >95% deployed
@@ -175,8 +173,16 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
         totalCapital: portfolio.totalCapital.toFixed(2),
         deploymentRatio: (deploymentRatio * 100).toFixed(1) + '%',
       });
-      markSignalRejected(signal.signalId, `Deployment ratio ${(deploymentRatio * 100).toFixed(0)}% > 95%`);
-      continue;
+      break;
+    }
+
+    // Position count guard: respect total limit (legacy + new)
+    if (portfolio.openPositions >= config.risk.maxConcurrentPositions) {
+      logger.info('[execute][stop] Position limit reached', {
+        openPositions: portfolio.openPositions,
+        maxPositions: config.risk.maxConcurrentPositions,
+      });
+      break;
     }
 
     // Save signal to database
@@ -374,42 +380,35 @@ export async function runCycle(): Promise<void> {
     // Step 1: Scan for weather events
     const events = await scan();
 
-    // Step 2: Check capacity before expensive evaluate phase
+    // Step 2: Always monitor open positions (price tracking, alerts, forecast refresh)
     const positions = getOpenPositions();
-    if (positions.length >= config.risk.maxConcurrentPositions) {
-      // Positions at capacity - run monitoring instead of evaluate/execute
-      // This tracks prices, unrealized PnL, alerts, and refreshes forecasts
-      const monitorResult = await monitorPositions(events);
+    const monitorResult = positions.length > 0
+      ? await monitorPositions(events)
+      : { monitored: 0, priceUpdated: 0, forecastRefreshed: 0, alerts: 0, totalUnrealizedPnl: 0 };
 
-      const duration = ((Date.now() - startTime) / 1000).toFixed(1);
-      const snapshot = getPortfolioSnapshot();
-      logger.info('[cycle][summary] Cycle complete (monitor mode, positions at capacity)', {
-        durationSeconds: duration, events: events.length,
-        openPositions: positions.length, maxPositions: config.risk.maxConcurrentPositions,
-        priceUpdated: monitorResult.priceUpdated,
-        forecastRefreshed: monitorResult.forecastRefreshed,
-        alerts: monitorResult.alerts,
-        unrealizedPnl: monitorResult.totalUnrealizedPnl.toFixed(2),
-        capital: snapshot.totalCapital.toFixed(2),
-        deployed: snapshot.deployedCapital.toFixed(2),
-        available: snapshot.availableCapital.toFixed(2),
-        totalPnl: snapshot.totalPnl.toFixed(2), winRate: snapshot.winRate.toFixed(1),
-      });
-      return;
+    // Step 3: If capacity available, evaluate and execute new trades
+    let signals: TradingSignal[] = [];
+    let trades: TradeRecord[] = [];
+
+    if (positions.length < config.risk.maxConcurrentPositions) {
+      signals = await evaluate(events);
+      trades = await execute(signals);
     }
 
-    // Step 3: Evaluate events and generate signals
-    const signals = await evaluate(events);
-
-    // Step 4: Execute approved signals
-    const trades = await execute(signals);
-
+    // Step 4: Cycle summary (always logged)
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
     const snapshot = getPortfolioSnapshot();
+    const atCapacity = positions.length >= config.risk.maxConcurrentPositions;
     logger.info('[cycle][summary] Cycle complete', {
-      durationSeconds: duration, events: events.length, signals: signals.length, trades: trades.length,
-      openPositions: positions.length, capital: snapshot.totalCapital.toFixed(2),
-      deployed: snapshot.deployedCapital.toFixed(2), available: snapshot.availableCapital.toFixed(2),
+      durationSeconds: duration, events: events.length,
+      mode: atCapacity ? 'monitor' : 'trade',
+      signals: signals.length, trades: trades.length,
+      openPositions: snapshot.openPositions, maxPositions: config.risk.maxConcurrentPositions,
+      priceUpdated: monitorResult.priceUpdated, alerts: monitorResult.alerts,
+      unrealizedPnl: monitorResult.totalUnrealizedPnl.toFixed(2),
+      capital: snapshot.totalCapital.toFixed(2),
+      deployed: snapshot.deployedCapital.toFixed(2),
+      available: snapshot.availableCapital.toFixed(2),
       totalPnl: snapshot.totalPnl.toFixed(2), winRate: snapshot.winRate.toFixed(1),
     });
   } catch (error) {

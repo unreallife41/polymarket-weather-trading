@@ -14,9 +14,11 @@ import {
   getTradesByStrategy,
   getOpenPositions,
   getAllPositions,
+  getPositionsByStatus,
   getPortfolioSnapshot,
   getPositionsByCity,
   getDailyPnl,
+  getSettlementSummary,
   getDb,
 } from '../database';
 import { config } from '../config';
@@ -186,16 +188,27 @@ export function createApp(): express.Application {
   app.get('/api/positions', (req: Request, res: Response) => {
     try {
       const status = req.query.status as string;
-      const limit = parseInt(req.query.limit as string) || 100;
+      const limit = parseInt(req.query.limit as string) || 200;
 
-      const positions = status === 'all'
-        ? getAllPositions(limit)
-        : getOpenPositions();
+      let positions;
+      let filter: string;
+
+      if (status === 'all') {
+        positions = getAllPositions(limit);
+        filter = 'all';
+      } else if (status === 'settled_win' || status === 'settled_loss' || status === 'settled') {
+        positions = getPositionsByStatus(status, limit);
+        filter = status;
+      } else {
+        // Default: open positions
+        positions = getOpenPositions();
+        filter = 'open';
+      }
 
       res.json({
         success: true,
         count: positions.length,
-        filter: status === 'all' ? 'all' : 'open',
+        filter,
         data: positions,
         timestamp: new Date().toISOString(),
       });
@@ -326,6 +339,29 @@ export function createApp(): express.Application {
       });
     } catch (error) {
       logger.error('[API] Error in /api/cities', { error: (error as Error).message });
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Settlement Summary
+  // ============================================================
+
+  /**
+   * GET /api/settlements
+   * Settlement summary grouped by target date
+   */
+  app.get('/api/settlements', (req: Request, res: Response) => {
+    try {
+      const summary = getSettlementSummary();
+      res.json({
+        success: true,
+        count: summary.length,
+        data: summary,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      logger.error('[API] Error in /api/settlements', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });
