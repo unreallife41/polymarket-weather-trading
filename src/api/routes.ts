@@ -11,6 +11,7 @@ import {
   getRecentSignals,
   getTodayTrades,
   getAllTrades,
+  getTradesPage,
   getTradesByStrategy,
   getOpenPositions,
   getAllPositions,
@@ -124,21 +125,50 @@ export function createApp(): express.Application {
 
   /**
    * GET /api/trades
-   * Trades - defaults to today, use ?scope=all for all trades
+   * Trades with pagination support.
+   * Query params:
+   *   scope=all|today (default: today)
+   *   page=N (default: 1)
+   *   pageSize=N (default: 50, max: 200)
+   *   status=open|settled|settled_win|settled_loss
+   *   strategy=W1|W2|W3
+   *   city=CityName
    */
   app.get('/api/trades', (req: Request, res: Response) => {
     try {
       const scope = req.query.scope as string;
-      const limit = parseInt(req.query.limit as string) || 100;
+      const page = parseInt(req.query.page as string) || 1;
+      const pageSize = parseInt(req.query.pageSize as string) || 50;
 
-      const trades = scope === 'all'
-        ? getAllTrades(limit)
-        : getTodayTrades();
+      // Paginated mode (scope=all with pagination)
+      if (scope === 'all') {
+        const result = getTradesPage({
+          page,
+          pageSize,
+          status: req.query.status as string,
+          strategy: req.query.strategy as string,
+          city: req.query.city as string,
+        });
 
+        return res.json({
+          success: true,
+          count: result.trades.length,
+          total: result.total,
+          page: result.page,
+          pageSize: result.pageSize,
+          totalPages: result.totalPages,
+          scope: 'all',
+          data: result.trades,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      // Default: today's trades
+      const trades = getTodayTrades();
       res.json({
         success: true,
         count: trades.length,
-        scope: scope === 'all' ? 'all' : 'today',
+        scope: 'today',
         data: trades,
         timestamp: new Date().toISOString(),
       });

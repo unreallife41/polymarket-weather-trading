@@ -143,6 +143,7 @@ export interface TradeRecord {
   createdAt: string;
   settledAt?: string;
   settlementTemp?: number;
+  settlementSource?: string;
 }
 
 export interface Position {
@@ -165,6 +166,8 @@ export interface Position {
   openedAt: string;
   settledAt?: string;
   expiresAt: string;
+  settlementTemp?: number;
+  settlementSource?: string;
 }
 
 // --- Calibration ---

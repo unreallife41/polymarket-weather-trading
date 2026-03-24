@@ -15,6 +15,8 @@ import {
 } from '../../database';
 import { updateCalibration } from '../calibration/BiasCalibrator';
 import { ForecastSource } from '../../types';
+import { getActualTemperature } from './ActualTemperatureService';
+import { config } from '../../config';
 
 // ============================================================
 // Settlement Logic
@@ -121,13 +123,44 @@ export async function settleExpiredPositions(): Promise<{
       }
 
       // Determine settlement temperature
-      // Simulation mode: add Gaussian noise to forecast to simulate realistic forecast error.
-      // Without noise, forecast === settlement temp → 100% win rate (circular logic).
-      // Noise sigma = trade's forecast sigma (captures actual uncertainty at trade time).
+      // Priority: actual observed temperature > simulation noise
       const forecastMax = trade.forecastMax || 0;
       const forecastSigma = trade.forecastSigma || 2.0;
-      const noise = normalRandom() * forecastSigma;
-      const settlementTemp = Math.round(forecastMax + noise);
+      let settlementTemp: number;
+      let settlementSource: string;
+
+      // Try to fetch actual observed temperature (Open-Meteo)
+      const actualResult = await getActualTemperature(position.city, position.targetDate);
+
+      if (actualResult) {
+        // Use real observed temperature
+        settlementTemp = actualResult.temp;
+        settlementSource = actualResult.source;
+        logger.info('[settlement][actual] Using actual temperature for settlement', {
+          city: position.city, targetDate: position.targetDate,
+          actualTemp: settlementTemp, rawTemp: actualResult.rawTemp.toFixed(1),
+          forecastMax: forecastMax.toFixed(1), error: (settlementTemp - forecastMax).toFixed(1),
+          source: actualResult.source,
+        });
+      } else if (config.tradingMode === 'simulation') {
+        // Simulation fallback: add Gaussian noise to forecast
+        // Without noise, forecast === settlement temp → 100% win rate (circular logic).
+        const noise = normalRandom() * forecastSigma;
+        settlementTemp = Math.round(forecastMax + noise);
+        settlementSource = 'simulation';
+        logger.debug('[settlement][sim] Using simulated temperature', {
+          city: position.city, forecastMax: forecastMax.toFixed(1),
+          noise: noise.toFixed(2), sigma: forecastSigma.toFixed(2),
+          settlementTemp,
+        });
+      } else {
+        // Shadow/live mode: skip settlement if actual data not available
+        logger.warn('[settlement][skip] Actual temperature not available, skipping settlement', {
+          city: position.city, targetDate: position.targetDate,
+          mode: config.tradingMode,
+        });
+        continue;
+      }
 
       // Determine if actual temp falls in the bucket (YES outcome)
       const yesOutcome = isActualInBucket(
@@ -154,11 +187,11 @@ export async function settleExpiredPositions(): Promise<{
       const status = isWin ? 'settled_win' as const : 'settled_loss' as const;
       const settledAt = new Date().toISOString();
 
-      // Update position status
-      updatePositionStatus(position.positionId, status, pnl, settledAt);
+      // Update position status (with settlement audit data)
+      updatePositionStatus(position.positionId, status, pnl, settledAt, settlementTemp, settlementSource);
 
-      // Update trade status
-      updateTradeStatus(trade.tradeId, status, pnl, settlementTemp, settledAt);
+      // Update trade status (with settlement audit data)
+      updateTradeStatus(trade.tradeId, status, pnl, settlementTemp, settledAt, settlementSource);
 
       // Update calibration data (EWMA bias correction)
       if (trade.forecastMax != null && trade.dataSource) {
@@ -175,7 +208,7 @@ export async function settleExpiredPositions(): Promise<{
         position.city,
         position.targetDate,
         settlementTemp,
-        'simulation'
+        settlementSource
       );
 
       logger.info('[settlement][settled] Position settled', {
@@ -185,8 +218,8 @@ export async function settleExpiredPositions(): Promise<{
         bucket: position.bucketLabel,
         settlementTemp,
         forecastMax: forecastMax.toFixed(1),
-        noise: noise.toFixed(2),
-        sigma: forecastSigma.toFixed(2),
+        forecastError: (settlementTemp - forecastMax).toFixed(1),
+        settlementSource,
         yesOutcome,
         side: position.side,
         result: status,

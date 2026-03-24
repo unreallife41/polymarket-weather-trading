@@ -51,6 +51,7 @@ export const config = {
     kellyMultiplier: 0.25,
     maxPositionPct: 0.025,
     minOrderSize: parseFloat(process.env.MIN_ORDER_SIZE || '1'),
+    minPositionSize: parseFloat(process.env.MIN_POSITION_SIZE || '5'),
   },
 
   // Risk management (key limits configurable via env)

@@ -121,6 +121,22 @@ function runMigrations(database: any): void {
     database.exec('ALTER TABLE positions ADD COLUMN bucket_label TEXT');
     logger.info('[Database] Migration: added bucket_label to positions');
   }
+
+  // Migration: add settlement audit columns to positions
+  if (!hasColumn('positions', 'settlement_temp')) {
+    database.exec('ALTER TABLE positions ADD COLUMN settlement_temp INTEGER');
+    logger.info('[Database] Migration: added settlement_temp to positions');
+  }
+  if (!hasColumn('positions', 'settlement_source')) {
+    database.exec('ALTER TABLE positions ADD COLUMN settlement_source TEXT');
+    logger.info('[Database] Migration: added settlement_source to positions');
+  }
+
+  // Migration: add settlement_source to trades
+  if (!hasColumn('trades', 'settlement_source')) {
+    database.exec('ALTER TABLE trades ADD COLUMN settlement_source TEXT');
+    logger.info('[Database] Migration: added settlement_source to trades');
+  }
 }
 
 // ============================================================
@@ -271,13 +287,14 @@ export function updateTradeStatus(
   status: TradeStatus,
   pnl?: number,
   settlementTemp?: number,
-  settledAt?: string
+  settledAt?: string,
+  settlementSource?: string
 ): void {
   if (!db) throw new Error('Database not initialized');
 
   const stmt = db.prepare(`
     UPDATE trades
-    SET status = ?, pnl = ?, settlement_temp = ?, settled_at = ?
+    SET status = ?, pnl = ?, settlement_temp = ?, settled_at = ?, settlement_source = ?
     WHERE trade_id = ?
   `);
 
@@ -286,6 +303,7 @@ export function updateTradeStatus(
     pnl !== undefined ? pnl : null,
     settlementTemp !== undefined ? settlementTemp : null,
     settledAt || null,
+    settlementSource || null,
     tradeId
   );
 }
@@ -422,13 +440,16 @@ export function updatePositionStatus(
   positionId: string,
   status: PositionStatus,
   pnl?: number,
-  settledAt?: string
+  settledAt?: string,
+  settlementTemp?: number,
+  settlementSource?: string
 ): void {
   if (!db) throw new Error('Database not initialized');
 
   const stmt = db.prepare(`
     UPDATE positions
-    SET status = ?, realized_pnl = ?, settled_at = ?
+    SET status = ?, realized_pnl = ?, settled_at = ?,
+        settlement_temp = ?, settlement_source = ?
     WHERE position_id = ?
   `);
 
@@ -436,6 +457,8 @@ export function updatePositionStatus(
     status,
     pnl !== undefined ? pnl : null,
     settledAt || null,
+    settlementTemp !== undefined ? settlementTemp : null,
+    settlementSource || null,
     positionId
   );
 }
@@ -590,6 +613,67 @@ export function getAllTrades(limit: number = 100): TradeRecord[] {
 
   const rows = stmt.all(limit) as any[];
   return rows.map(mapRowToTrade);
+}
+
+/**
+ * Get trades with pagination and optional filters
+ */
+export function getTradesPage(options: {
+  page?: number;
+  pageSize?: number;
+  status?: string;
+  strategy?: string;
+  city?: string;
+}): { trades: TradeRecord[]; total: number; page: number; pageSize: number; totalPages: number } {
+  if (!db) throw new Error('Database not initialized');
+
+  const page = Math.max(1, options.page || 1);
+  const pageSize = Math.min(200, Math.max(1, options.pageSize || 50));
+  const offset = (page - 1) * pageSize;
+
+  // Build WHERE clause
+  const conditions: string[] = [];
+  const params: any[] = [];
+
+  if (options.status) {
+    if (options.status === 'settled') {
+      conditions.push("status LIKE 'settled%'");
+    } else {
+      conditions.push('status = ?');
+      params.push(options.status);
+    }
+  }
+  if (options.strategy) {
+    conditions.push('strategy = ?');
+    params.push(options.strategy.toUpperCase());
+  }
+  if (options.city) {
+    conditions.push('city = ?');
+    params.push(options.city);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  // Get total count
+  const countStmt = db.prepare(`SELECT COUNT(*) as total FROM trades ${whereClause}`);
+  const countResult = countStmt.get(...params) as any;
+  const total = countResult.total;
+
+  // Get page of trades
+  const dataStmt = db.prepare(`
+    SELECT * FROM trades ${whereClause}
+    ORDER BY created_at DESC
+    LIMIT ? OFFSET ?
+  `);
+  const rows = dataStmt.all(...params, pageSize, offset) as any[];
+
+  return {
+    trades: rows.map(mapRowToTrade),
+    total,
+    page,
+    pageSize,
+    totalPages: Math.ceil(total / pageSize),
+  };
 }
 
 /**
@@ -914,6 +998,7 @@ function mapRowToTrade(row: any): TradeRecord {
     createdAt: row.created_at,
     settledAt: row.settled_at,
     settlementTemp: row.settlement_temp,
+    settlementSource: row.settlement_source,
   };
 }
 
@@ -938,6 +1023,8 @@ function mapRowToPosition(row: any): Position {
     openedAt: row.opened_at,
     settledAt: row.settled_at,
     expiresAt: row.expires_at,
+    settlementTemp: row.settlement_temp,
+    settlementSource: row.settlement_source,
   };
 }
 
@@ -960,6 +1047,7 @@ export default {
   getDailyPnl,
   getTradesByMarket,
   getAllTrades,
+  getTradesPage,
   insertPosition,
   updatePositionStatus,
   updatePositionPrice,

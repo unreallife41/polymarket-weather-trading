@@ -107,6 +107,7 @@ CREATE INDEX IF NOT EXISTS idx_positions_city ON positions(city);
 CREATE INDEX IF NOT EXISTS idx_positions_status ON positions(status);
 CREATE INDEX IF NOT EXISTS idx_positions_target_date ON positions(target_date);
 CREATE INDEX IF NOT EXISTS idx_positions_expires_at ON positions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_positions_settled_at ON positions(settled_at);
 
 -- ============================================================
 -- Forecast History Table

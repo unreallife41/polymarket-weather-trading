@@ -220,6 +220,20 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       continue;
     }
 
+    // Enforce minimum position size floor (strategy compliance)
+    // Polymarket has a $5 minimum order, and we enforce this to avoid dust positions
+    if (kellyResult.size < config.sizing.minPositionSize) {
+      logger.info('[execute][reject] Position below minimum size floor', {
+        signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
+        city: signal.city, bucket: signal.bucket.label,
+        kellySize: kellyResult.size.toFixed(2),
+        minPositionSize: config.sizing.minPositionSize,
+        bankroll: portfolio.availableCapital.toFixed(2),
+      });
+      markSignalRejected(signal.signalId, `Below $${config.sizing.minPositionSize} minimum position size ($${kellyResult.size.toFixed(2)})`);
+      continue;
+    }
+
     // Market quality check: verify order book before execution
     // Uses real CLOB data to ensure the market is liquid enough to trade
     const noTokenId = signal.marketId; // In production this would be the actual NO token ID
