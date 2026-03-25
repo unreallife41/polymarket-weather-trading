@@ -212,9 +212,11 @@ Notable: Seoul and Shanghai are the primary risk areas. The forecast temperature
 3. Trades API pagination may not return all historical trades -- dashboard issue only
 4. Min position size not enforced when capital low -- minor, non-critical
 
-### Decision: **GO for Phase 2**
+### Decision: **GO for Phase 2** *(Revised: CONDITIONAL GO)*
 
 The system has demonstrated stable, strategy-aligned operation across 3 days with all critical bugs resolved. Remaining issues are minor and can be addressed within Phase 2 development.
+
+> **Post-hoc revision (2026-03-25):** This GO decision was premature. The engineering cross-validation (ENGINEERING_ANALYSIS_20260325.md) subsequently revealed that Sprint 1 features (actual temperature integration, $5 min position size) deployed on Day 3 were non-functional. The GO should have been conditional on verifying Sprint 1 feature activation, not just infrastructure stability. Lesson: future GO/NO-GO decisions must include feature execution verification, not just parameter configuration checks.
 
 ---
 
@@ -261,4 +263,4 @@ The system has demonstrated stable, strategy-aligned operation across 3 days wit
 
 *Report generated: 2026-03-24*
 *Previous reports: SYSTEM_ANALYSIS_20260322.md, SYSTEM_ANALYSIS_20260323.md*
-*Decision: PROCEED TO PHASE 2*
+*Decision: PROCEED TO PHASE 2 (revised to CONDITIONAL -- see post-hoc note in Section 5)*

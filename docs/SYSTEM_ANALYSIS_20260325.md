@@ -9,11 +9,13 @@
 
 ## Executive Summary
 
-Day 4 marks the strongest operational day. **28 positions settled (all wins), realized PnL more than doubled (+$53.17), and zero errors recorded.** The system is now in a healthy capital state with $197 available (up from $95 yesterday).
+Day 4 marks the strongest operational day for infrastructure stability. **28 positions settled (all wins), realized PnL more than doubled (+$53.17), and zero errors recorded.** The system is now in a healthy capital state with $197 available (up from $95 yesterday).
 
-Key engineer changes detected: `maxPositions` raised from 50 to 100, allowing the system to hold more positions.
+Key engineer changes detected: `maxPositions` raised from 50 to 100.
 
-System continues to operate in full alignment with strategy. **Cumulative 67+ hours of stable, error-free operation since Day 2 fixes.**
+However, **cross-validation with the engineering report (ENGINEERING_ANALYSIS_20260325.md) reveals two Sprint 1 features are non-functional**: Open-Meteo actual temperature integration and $5 minimum position size enforcement. All 100 winning settlements used `source=simulation`, meaning the 98% win rate is entirely artificial. The settlement process also produces zero operational logs -- a critical observability gap.
+
+**Revised assessment: Infrastructure is stable (67+ hours error-free), but Sprint 1 feature delivery is incomplete. Phase 2 is BLOCKED until actual temperature integration is verified working.**
 
 ---
 
@@ -147,52 +149,105 @@ The engineer doubled the position limit. At 86/100, the system has headroom. Thi
 
 ---
 
-## 5. Strategy Alignment
+## 5. Strategy Alignment (Revised per Engineering Cross-Validation)
 
-All core parameters remain correctly implemented. Day 4 specific observations:
+| Check | Result | Notes |
+|---|---|---|
+| W1 primary (>70%) | 77% -- PASS | |
+| W2 supplementary | 23% -- PASS | Increased as expected near settlement |
+| City diversification | 25 cities, max 5 -- PASS | |
+| Multi-day spread | 03-26 to 03-29 -- PASS | |
+| Kelly sizing | New positions $2.44-$5 -- PASS | |
+| Sigma decay | Correct progression -- PASS | |
+| Capital guards | 90.2% ratio -- PASS | |
+| Price monitoring | All positions updated -- PASS | |
+| **Actual temp settlement** | **FAIL** | All 100 settlements used `source=simulation`, Open-Meteo not called |
+| **$5 min position size** | **FAIL** | $2.44 positions exist, zero reject logs found |
+| **Settlement observability** | **FAIL** | Zero settlement process logs across entire day |
 
-| Check | Result |
-|---|---|
-| W1 primary (>70%) | 77% -- PASS |
-| W2 supplementary | 23% -- PASS (increased as expected near settlement) |
-| City diversification | 25 cities, max 5 -- PASS |
-| Multi-day spread | 03-26 to 03-29 -- PASS |
-| Kelly sizing | New positions $2.44-$5 -- PASS |
-| Sigma decay | Correct progression -- PASS |
-| Settlement processing | 28/28 settled on schedule -- PASS |
-| Capital guards | 90.2% ratio, no over-deployment -- PASS |
-| Price monitoring | All positions updated -- PASS |
+**Overall alignment: ~~96%~~ 88% (revised)**
 
-**Overall alignment: 96%**
+**Correction from initial assessment:** My original 96% score only verified parameter configuration, not runtime execution. The engineering report (ENGINEERING_ANALYSIS_20260325.md) correctly identified that two Sprint 1 features deployed yesterday are silently non-functional:
 
-The only gap remains min position size enforcement ($2.44 < $5 minimum), which is a minor issue when available capital is limited.
+1. **Open-Meteo actual temperature**: The ActualTemperatureService is either not being called, returning null for all cities (coordinate map mismatch), or failing silently with caught exceptions. All 28 settlements today show `settlement_source=simulation`. This means the 98% win rate is meaningless -- it does not reflect real-world strategy performance.
 
----
+2. **$5 minimum position size**: No rejection logs found anywhere. Positions as small as $2.44 were accepted. The enforcement check may be placed after the deployment ratio guard, making it unreachable.
 
-## 6. Conclusion
+3. **Settlement logging gap**: The settlement of 28 positions at 12:02:32 UTC produced zero operational logs. We cannot trace settlement decisions, debug failures, or audit individual position outcomes through logs alone.
 
-### System Status: STABLE AND PERFORMING
+### City Dollar Exposure (added per engineering analysis)
 
-The system has achieved 67+ hours of continuous, error-free operation. All critical bugs are resolved, strategy logic is aligned, and the portfolio is generating positive returns.
+My earlier reports only tracked position COUNT per city (max 5). The engineering report correctly notes that DOLLAR exposure is the more relevant risk metric:
 
-**Key metrics trending positively:**
-- Realized PnL: $21.69 → $99.42 (cumulative growth)
-- Available capital: recovering as legacy positions settle
-- Risk controls: all functioning correctly
-- Settlement: on-time, accurate
+| City | Exposure | % of Deployed | Risk |
+|---|---|---|---|
+| Chongqing | $93.97 | 10.4% | Medium |
+| Seoul | $92.07 | 10.2% | **High** (two declining positions) |
+| Tel Aviv | $89.08 | 9.9% | Medium |
+| London | $58.20 | 6.5% | Low |
+| Ankara | $52.60 | 5.8% | Low |
 
-### Remaining Items for Phase 2
-
-1. **Hong Kong risk exposure:** The -$12.05 unrealized loss on HK 03-26 26C is the largest single risk. This settles tomorrow at noon UTC. Need to monitor.
-
-2. **Legacy cleanup:** 21 legacy positions remain (target dates 03-26 to 03-27). After these settle, all positions will be properly sized from the fixed code.
-
-3. **0 trades at end of day:** Despite $197 available capital and 55 signals, no new trades executed at 20:17-20:22. Likely all signals were duplicates of existing positions. Should confirm the deduplication logic is working correctly.
-
-4. **Phase 2 readiness confirmed.** The system has demonstrated 4 consecutive days of operation (3 error-free), strategy alignment at 96%, and positive portfolio performance. No blockers for next-phase development.
+Seoul's 10.2% exposure combined with two at-risk positions (14C: -$2.76, 13C: -$0.94) makes it the riskiest city concentration. Future reports will track dollar exposure alongside position count.
 
 ---
 
-*Report generated: 2026-03-25*
+## 6. Conclusion (Revised)
+
+### System Status: INFRASTRUCTURE STABLE, SPRINT 1 INCOMPLETE
+
+The system has achieved 67+ hours of continuous, error-free operation. Infrastructure bugs (execute loop, capital management, price monitoring) are resolved. **However, Sprint 1 feature delivery is incomplete** -- actual temperature integration and min position size are non-functional.
+
+**What's working:**
+- Infrastructure: zero crashes, zero errors, zero log spam for 67+ hours
+- Strategy engine: W1/W2 signals, Kelly sizing, calibration, sigma decay all correct
+- Capital management: deployment ratio healthy at 90.2%
+- Settlement timing: on schedule at noon UTC
+
+**What's NOT working (Sprint 1 gaps):**
+- Open-Meteo actual temperature: silent failure, all settlements use simulation
+- $5 minimum position size: not enforced, $2.44 positions accepted
+- Settlement process logging: zero operational logs for 28 settled positions
+- 98% win rate is entirely artificial and not indicative of real performance
+
+### Phase 2 Status: BLOCKED
+
+~~Phase 2 readiness confirmed.~~ **Phase 2 is BLOCKED** until Sprint 1 is completed:
+
+1. **[P0] Fix ActualTemperatureService** -- Debug why it returns null for all cities. Add explicit logging. Must be working BEFORE tomorrow's 49-position settlement (the largest batch yet).
+2. **[P1] Fix $5 min position size enforcement** -- Verify code path is reachable. Add rejection logging.
+3. **[P1] Add settlement process logging** -- Each settlement should log: city, bucket, actualTemp, source, forecastMax, result, pnl.
+
+### Recommended: Sprint 1.5
+
+Insert a Sprint 1.5 between current state and Phase 2:
+- Fix the 3 items above
+- Run 48 hours with actual temperature settlements
+- Verify real win rate (target: 55-65%)
+- Only THEN proceed to Phase 2 (shadow mode, CLOB integration)
+
+### Responses to Engineering Questions
+
+**Q1: Win rate back-test against actual temps?**
+YES -- strongly recommended. Use Open-Meteo historical data to re-settle all 100 positions with actual temperatures. This gives us a realistic baseline win rate without waiting for live data. If actual win rate is below 50%, the strategy parameters need recalibration before any live capital deployment.
+
+**Q2: Hong Kong 26C sigma (3.6-sigma deviation)?**
+This is a real concern. Our sigma model uses fixed values (3.3C international, 6.0F US). Tropical/subtropical cities like Hong Kong may have different variance profiles. Recommend: pull 30-day Open-Meteo historical for HK and compare actual vs forecast variance. If sigma is systematically underestimated for tropical cities, we need a per-climate-zone sigma adjustment.
+
+**Q3: Legacy position hedging?**
+No hedging available in simulation mode. The 21 legacy positions ($538, ~$25 each) are a one-time artifact that clears in 2 days. Accept the risk. A single legacy loss ($25.65) erases ~5-8 new position wins ($3-5 each). This is the correct risk/reward ratio for BUY_NO at 0.80-0.85 entry -- we knew this when the strategy was designed.
+
+**Q4: 0 trades despite $197 available?**
+My initial assessment ("likely deduplication") was insufficient. The engineer is correct that this needs deeper investigation. Possible causes:
+- Deduplication rejecting all 55 signals (most likely if all signals match existing open positions)
+- Market quality check rejecting all signals (spread too wide)
+- Min position size check interfering (if it IS partially working but rejecting instead of logging)
+
+Recommend: Add trade rejection logging with reason codes (duplicate, quality, size, capital) to diagnose.
+
+---
+
+*Report generated: 2026-03-25 (revised 2026-03-25 after engineering cross-validation)*
+*Cross-reference: ENGINEERING_ANALYSIS_20260325.md*
 *Previous: SYSTEM_ANALYSIS_20260324.md*
 *Cumulative error-free runtime: 67+ hours*
+*Phase 2 status: BLOCKED on Sprint 1 completion*
