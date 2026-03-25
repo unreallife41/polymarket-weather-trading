@@ -90,14 +90,21 @@ export async function settleExpiredPositions(): Promise<{
   losses: number;
   totalPnl: number;
 }> {
+  logger.info('[settlement][start] Checking for expired positions', {
+    timestamp: new Date().toISOString(),
+  });
+
   const expired = getExpiredPositions();
 
   if (expired.length === 0) {
+    logger.info('[settlement][none] No expired positions found');
     return { settled: 0, wins: 0, losses: 0, totalPnl: 0 };
   }
 
-  logger.info('[settlement] Found expired positions to settle', {
+  logger.info('[settlement][batch] Found expired positions to settle', {
     count: expired.length,
+    cities: [...new Set(expired.map(p => p.city))].join(', '),
+    targetDates: [...new Set(expired.map(p => p.targetDate))].join(', '),
   });
 
   let wins = 0;

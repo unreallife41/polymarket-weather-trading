@@ -107,6 +107,7 @@ const TRADING_KEYWORDS = [
   'realized', 'direction', 'entry price',
   '[w1]', '[w2]', '[w3]', '[risk]',
   'capital_deployed', 'edge', 'kelly',
+  '[actual-temp', '[cycle]', 'expired',
 ];
 
 // ============================================================

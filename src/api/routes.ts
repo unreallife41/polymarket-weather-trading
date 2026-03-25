@@ -469,7 +469,7 @@ export function createApp(): express.Application {
       if (!filename.endsWith('.log')) {
         return res.status(400).json({ error: 'Invalid log file' });
       }
-      const lines = Math.min(parseInt(req.query.lines as string) || 200, 2000);
+      const lines = Math.min(parseInt(req.query.lines as string) || 500, 5000);
       res.json({ success: true, filename, lines: readLogFile(filename, lines) });
     } catch (error) {
       res.status(500).json({ error: 'Internal server error' });

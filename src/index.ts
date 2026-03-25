@@ -19,6 +19,9 @@ async function main() {
   logger.info(`  Mode: ${config.tradingMode}`);
   logger.info(`  Bankroll: $${config.bankroll}`);
   logger.info(`  OpenWeather API: ${config.weather.openweatherApiKey ? 'configured' : 'NOT configured'}`);
+  logger.info(`  Min Position Size: $${config.sizing.minPositionSize}`);
+  logger.info(`  Max Positions: ${config.risk.maxConcurrentPositions}`);
+  logger.info(`  Node.js: ${process.version}`);
   logger.info('='.repeat(60));
 
   // 1. Initialize database
