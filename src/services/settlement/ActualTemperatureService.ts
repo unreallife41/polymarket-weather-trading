@@ -109,21 +109,31 @@ export async function getActualTemperature(
     return null;
   }
 
-  // For same-day data, check if enough time has passed for observations
+  // For same-day data, check if enough time has passed for observations.
+  // Settlement happens at noon UTC. By that time, Asian/European cities
+  // already have their daily max, and Open-Meteo returns partial observations.
+  // We allow same-day fetches from 10:00 UTC onwards (enough for most cities).
   if (daysAgo === 0) {
     const utcHour = new Date().getUTCHours();
-    if (utcHour < 18) {
+    if (utcHour < 10) {
       logger.info('[actual-temp][skip] Too early for same-day data', {
         city: cityName, targetDate, utcHour,
       });
       return null;
     }
+    logger.info('[actual-temp][same-day] Using partial observation for same-day settlement', {
+      city: cityName, targetDate, utcHour,
+    });
   }
 
   try {
     const tempUnit = city.unit === 'F' ? 'fahrenheit' : 'celsius';
     const pastDays = Math.max(1, daysAgo + 1); // Need at least 1 past day
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}&daily=temperature_2m_max&past_days=${pastDays}&forecast_days=0&temperature_unit=${tempUnit}&timezone=UTC`;
+    // forecast_days=1 includes today's date in the response.
+    // With forecast_days=0, same-day settlements fail because today is excluded.
+    // At noon UTC, Open-Meteo returns the current partial observation for today.
+    const forecastDays = daysAgo <= 1 ? 1 : 0;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}&daily=temperature_2m_max&past_days=${pastDays}&forecast_days=${forecastDays}&temperature_unit=${tempUnit}&timezone=UTC`;
 
     logger.info('[actual-temp][fetch] Requesting Open-Meteo', {
       city: cityName, targetDate, pastDays, tempUnit, url: url.slice(0, 120),
