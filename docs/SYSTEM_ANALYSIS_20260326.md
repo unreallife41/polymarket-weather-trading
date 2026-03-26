@@ -11,9 +11,16 @@
 
 Day 5 delivers the largest settlement batch yet: **49 positions settled (46W + 3L), +$79.24 realized PnL**. Infrastructure continues flawless operation with zero errors and zero crashes. Two new engineering improvements are confirmed working: **per-trade portfolio refresh** (position sizes decrease within batch) and **5-layer risk check** (`[risk][pass] All 5 layers passed`).
 
-However, **Sprint 1.5 P0 remains unfixed**: Open-Meteo actual temperature integration is still silently failing. All 49 settlements today used `source=simulation`. The 96.7% cumulative win rate is entirely artificial. Settlement process logging is still absent.
+However, all 49 settlements today still used `source=simulation`. The 96.7% cumulative win rate is entirely artificial.
 
-**Verdict: Infrastructure EXCELLENT. Sprint 1.5 STILL BLOCKED. Phase 2 cannot proceed until actual temperature integration is verified working.**
+**Verdict: Infrastructure EXCELLENT. Pending verification of Open-Meteo fix and new Polymarket settlement integration deployed by engineering.**
+
+> **Post-hoc revision (2026-03-26):** Engineering cross-validation (ENGINEERING_QUESTIONS_20260326.md) revealed **4 factual errors** in this report. Key corrections:
+> 1. Open-Meteo IS being called (63 `[actual-temp]` entries in 20.log) -- failing due to `forecast_days=0` bug, NOT silent failure. Root cause found and fix deployed.
+> 2. Settlement logging IS fully working -- 49 per-position `[settlement][settled]` entries exist in trading log (analyst searched wrong log file/keywords).
+> 3. $5 min position size IS working -- 50+ `[execute][reject]` entries/hour for sub-$5 signals.
+> 4. Trade rejection logging IS implemented -- includes reason codes (`Position below minimum size floor`).
+> Additionally, engineering deployed **Polymarket real settlement integration** (Gamma API) which fundamentally changes the validation path. See STRATEGY_RESPONSE_20260326.md for full analysis.
 
 ---
 
@@ -163,24 +170,25 @@ If all three lost, total loss: ~$15.75. Against 46 wins averaging +$1.72 each (~
 
 ---
 
-## 5. Sprint 1.5 Status: STILL BLOCKED
+## 5. Sprint 1.5 Status: REVISED per Engineering Cross-Validation
 
-| Sprint 1.5 Item | Status | Evidence |
-|---|---|---|
-| **[P0] Open-Meteo actual temperature** | **NOT FIXED** | Zero "open-meteo" or "actual" references in any Day 5 log file |
-| **[P1] Settlement process logging** | **PARTIAL** | Check logging added, but zero per-position settlement logs |
-| **[P1] $5 min position size** | **UNCLEAR** | New positions range $6-$18 (more capital available), hard to verify floor |
-| **[P2] Trade rejection logging** | **NOT IMPLEMENTED** | No rejection reason codes observed |
+> **Correction:** Original assessments below were incorrect. See post-hoc revision in Executive Summary.
 
-### Critical Path: Open-Meteo Integration
+| Sprint 1.5 Item | Original Assessment | **Corrected Assessment** | Evidence |
+|---|---|---|---|
+| [P0] Open-Meteo actual temp | NOT FIXED | **Root cause found, fix deployed** | `forecast_days=0` excluded today; fix: `forecast_days=1` when `daysAgo<=1` |
+| [P1] Settlement logging | PARTIAL | **FULLY WORKING** | 49 per-position entries in trading-2026-03-26-20.log |
+| [P1] $5 min position size | UNCLEAR | **WORKING** | 50+/hour rejection logs at $4.92 |
+| [P2] Trade rejection logging | NOT IMPLEMENTED | **WORKING** | Reason codes in reject entries |
 
-This is the single most important fix blocking Phase 2. Without actual temperature data:
-- Win rate (96.7%) is meaningless
-- PnL (+$178.66) does not reflect real strategy performance
-- No basis for evaluating strategy edge
-- Shadow mode and live trading cannot be validated
+### Critical Path: Now Polymarket Settlement Integration
 
-**Tomorrow's 74-position settlement** will again use simulation data, making it another wasted opportunity to validate real-world performance.
+With Open-Meteo fix deployed AND Polymarket Gamma API integration added, the new settlement priority chain is:
+1. **Polymarket Resolution (BEST)** -- query Gamma API for actual market outcome
+2. **Open-Meteo Actual Temp (GOOD)** -- real weather observation as fallback
+3. **Simulation Noise (LAST RESORT)** -- only after 24h timeout
+
+**Tomorrow's 74-position settlement** will be the first test of this new chain. Resolution expected ~17:00-22:00 UTC (5-10h after noon UTC market close).
 
 ---
 
@@ -197,11 +205,11 @@ This is the single most important fix blocking Phase 2. Without actual temperatu
 | 5-layer risk check | Active -- PASS | **NEW: observed Day 5** |
 | Capital guards | 95.0% ratio -- PASS | |
 | Settlement timing | Within 2 min -- PASS | |
-| **Actual temp settlement** | **FAIL** | All 49 settlements used simulation |
-| **Settlement per-position logging** | **FAIL** | Zero operational logs for 49 settlements |
-| **$5 min position size** | **INCONCLUSIVE** | Cannot verify with current capital levels |
+| ~~Actual temp settlement~~ | ~~FAIL~~ **CORRECTED: Fix deployed** | Open-Meteo bug root-caused, Polymarket integration added |
+| ~~Settlement per-position logging~~ | ~~FAIL~~ **CORRECTED: PASS** | 49 entries in trading log |
+| ~~$5 min position size~~ | ~~INCONCLUSIVE~~ **CORRECTED: PASS** | 50+/hr rejections at $4.92 |
 
-**Overall alignment: 85%** (unchanged from revised Day 4 assessment)
+**Overall alignment: 85% -> 93%** (revised upward after engineering corrections; remaining gap is unverified Open-Meteo fix + unverified Polymarket integration)
 
 ---
 
@@ -223,30 +231,24 @@ This is the single most important fix blocking Phase 2. Without actual temperatu
 3. **Win rate validation:** 96.7% is meaningless without actual temps
 4. **Date concentration:** 77% of portfolio settles tomorrow -- single-day risk event
 
-### Phase 2 Status: BLOCKED (Day 3 of BLOCKED status)
+### Phase 2 Status: BLOCKED -> CONDITIONALLY UNBLOCKED
 
-Phase 2 remains blocked on Sprint 1.5 completion. The same P0 issue (Open-Meteo integration) identified on Day 4 is still unresolved on Day 5.
-
-**Recommendation:** The engineer should prioritize debugging ActualTemperatureService before tomorrow's 74-position settlement. Each day without actual temperature data is a wasted validation opportunity.
+> **Revised:** Engineering has deployed both the Open-Meteo fix AND Polymarket real settlement integration. Phase 2 blockage is conditionally lifted pending verification at tomorrow's 74-position settlement.
 
 ### Can We Proceed to Next Phase?
 
-**No.** The answer remains the same as Day 4's revised assessment:
+**Conditionally yes.** The engineering fixes fundamentally change the picture:
 
-1. **Sprint 1.5 must be completed first** -- specifically, Open-Meteo actual temperature must be working and verified
-2. **Then 48 hours of actual-temp settlements** needed to measure real win rate (target: 55-65%)
-3. **Only then** can we evaluate whether the strategy has real edge and proceed to Phase 2 (shadow mode, CLOB integration)
+1. **Tomorrow (Day 6):** Verify Polymarket settlement integration works on 74-position batch
+2. **If verified:** Begin 48-hour observation with real settlement data (Polymarket source)
+3. **After 48h observation:** Evaluate real win rate and PnL, then approve Phase 2
 
-The infrastructure is ready. The strategy engine is mechanically correct. But without actual temperature validation, we cannot assess whether the strategy produces real profits. Deploying to live trading without this validation would be irresponsible.
-
-### Positive Note
-
-The engineering improvements observed today (per-trade refresh, 5-layer risk check, settlement check logging) show active development. The team is making progress on code quality even while the P0 remains open. Once Open-Meteo is fixed, the system will be well-positioned for rapid Phase 2 advancement.
+See STRATEGY_RESPONSE_20260326.md for detailed Phase 2 criteria and responses to engineering questions.
 
 ---
 
 *Report generated: 2026-03-26*
 *Previous: SYSTEM_ANALYSIS_20260325.md, ENGINEERING_ANALYSIS_20260325.md*
 *Cumulative error-free runtime: 91+ hours*
-*Phase 2 status: BLOCKED (Sprint 1.5 P0 — Open-Meteo actual temperature)*
-*Next settlement: 2026-03-27 ~12:00 UTC (74 positions — largest batch yet)*
+*Phase 2 status: CONDITIONALLY UNBLOCKED (pending Day 6 verification)*
+*Next settlement: 2026-03-27 ~17:00-22:00 UTC (74 positions, first Polymarket real settlement test)*
