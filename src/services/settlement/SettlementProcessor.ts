@@ -19,8 +19,12 @@ import { getActualTemperature } from './ActualTemperatureService';
 import { getMarketResolution } from '../polymarket/GammaClient';
 import { config } from '../../config';
 
+// Polymarket oracle typically resolves 5-10h after endDate.
+// We wait at least this many hours before even querying the Gamma API,
+// to avoid thousands of unnecessary API calls (74 positions * 12 checks/h * 6h = 5,328 calls).
+const RESOLUTION_MIN_WAIT_HOURS = 6;
 // Max hours to wait for Polymarket resolution before falling back
-const RESOLUTION_WAIT_HOURS = 24;
+const RESOLUTION_MAX_WAIT_HOURS = 24;
 
 // ============================================================
 // Settlement Logic
@@ -146,9 +150,23 @@ export async function settleExpiredPositions(): Promise<{
       let yesOutcome: boolean;
 
       // --- Priority 1: Check Polymarket actual resolution ---
-      const resolution = await getMarketResolution(position.marketId);
+      // Skip Gamma API call if too early (oracle resolves 5-10h after endDate)
+      const expiresAt = new Date(position.expiresAt || '').getTime();
+      const hoursSinceExpiry = (Date.now() - expiresAt) / (1000 * 60 * 60);
 
-      if (resolution && resolution.resolved) {
+      const resolution = hoursSinceExpiry >= RESOLUTION_MIN_WAIT_HOURS
+        ? await getMarketResolution(position.marketId)
+        : null;
+
+      if (hoursSinceExpiry < RESOLUTION_MIN_WAIT_HOURS) {
+        // Too early — Polymarket oracle hasn't resolved yet, skip without API call
+        logger.info('[settlement][wait-early] Too early for Polymarket resolution', {
+          city: position.city, targetDate: position.targetDate,
+          hoursSinceExpiry: hoursSinceExpiry.toFixed(1),
+          minWaitHours: RESOLUTION_MIN_WAIT_HOURS,
+        });
+        continue;
+      } else if (resolution && resolution.resolved) {
         // Use Polymarket's actual outcome — this is the definitive result
         yesOutcome = resolution.yesWins;
         isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
@@ -165,17 +183,14 @@ export async function settleExpiredPositions(): Promise<{
           actualTemp: settlementTemp, forecastMax: forecastMax.toFixed(1),
         });
       } else if (resolution && !resolution.resolved) {
-        // Market not yet resolved on Polymarket — check if we should wait
-        const expiresAt = new Date(position.expiresAt || '').getTime();
-        const hoursSinceExpiry = (Date.now() - expiresAt) / (1000 * 60 * 60);
-
-        if (hoursSinceExpiry < RESOLUTION_WAIT_HOURS) {
+        // Market not yet resolved on Polymarket — check if we should keep waiting
+        if (hoursSinceExpiry < RESOLUTION_MAX_WAIT_HOURS) {
           // Still within wait window — skip and retry next cycle
           logger.info('[settlement][wait] Waiting for Polymarket resolution', {
             city: position.city, targetDate: position.targetDate,
             marketId: position.marketId.slice(0, 12),
             hoursSinceExpiry: hoursSinceExpiry.toFixed(1),
-            maxWaitHours: RESOLUTION_WAIT_HOURS,
+            maxWaitHours: RESOLUTION_MAX_WAIT_HOURS,
           });
           continue;
         }
