@@ -16,7 +16,11 @@ import {
 import { updateCalibration } from '../calibration/BiasCalibrator';
 import { ForecastSource } from '../../types';
 import { getActualTemperature } from './ActualTemperatureService';
+import { getMarketResolution } from '../polymarket/GammaClient';
 import { config } from '../../config';
+
+// Max hours to wait for Polymarket resolution before falling back
+const RESOLUTION_WAIT_HOURS = 24;
 
 // ============================================================
 // Settlement Logic
@@ -129,56 +133,113 @@ export async function settleExpiredPositions(): Promise<{
         continue;
       }
 
-      // Determine settlement temperature
-      // Priority: actual observed temperature > simulation noise
+      // Determine settlement outcome
+      // Priority chain:
+      //   1. Polymarket actual resolution (most accurate - the REAL market outcome)
+      //   2. Open-Meteo actual temperature (cross-reference)
+      //   3. Simulation noise (last resort, in simulation mode only)
       const forecastMax = trade.forecastMax || 0;
       const forecastSigma = trade.forecastSigma || 2.0;
-      let settlementTemp: number;
+      let settlementTemp: number | null = null;
       let settlementSource: string;
+      let isWin: boolean;
+      let yesOutcome: boolean;
 
-      // Try to fetch actual observed temperature (Open-Meteo)
-      const actualResult = await getActualTemperature(position.city, position.targetDate);
+      // --- Priority 1: Check Polymarket actual resolution ---
+      const resolution = await getMarketResolution(position.marketId);
 
-      if (actualResult) {
-        // Use real observed temperature
-        settlementTemp = actualResult.temp;
-        settlementSource = actualResult.source;
-        logger.info('[settlement][actual] Using actual temperature for settlement', {
+      if (resolution && resolution.resolved) {
+        // Use Polymarket's actual outcome — this is the definitive result
+        yesOutcome = resolution.yesWins;
+        isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
+        settlementSource = 'polymarket';
+
+        // Also fetch actual temp for calibration logging (non-blocking)
+        const actualResult = await getActualTemperature(position.city, position.targetDate);
+        settlementTemp = actualResult?.temp ?? null;
+
+        logger.info('[settlement][polymarket] Using Polymarket resolution', {
           city: position.city, targetDate: position.targetDate,
-          actualTemp: settlementTemp, rawTemp: actualResult.rawTemp.toFixed(1),
-          forecastMax: forecastMax.toFixed(1), error: (settlementTemp - forecastMax).toFixed(1),
-          source: actualResult.source,
+          bucket: position.bucketLabel, yesOutcome, side: position.side, isWin,
+          closedTime: resolution.closedTime,
+          actualTemp: settlementTemp, forecastMax: forecastMax.toFixed(1),
         });
-      } else if (config.tradingMode === 'simulation') {
-        // Simulation fallback: add Gaussian noise to forecast
-        // Without noise, forecast === settlement temp → 100% win rate (circular logic).
-        const noise = normalRandom() * forecastSigma;
-        settlementTemp = Math.round(forecastMax + noise);
-        settlementSource = 'simulation';
-        logger.debug('[settlement][sim] Using simulated temperature', {
-          city: position.city, forecastMax: forecastMax.toFixed(1),
-          noise: noise.toFixed(2), sigma: forecastSigma.toFixed(2),
-          settlementTemp,
+      } else if (resolution && !resolution.resolved) {
+        // Market not yet resolved on Polymarket — check if we should wait
+        const expiresAt = new Date(position.expiresAt || '').getTime();
+        const hoursSinceExpiry = (Date.now() - expiresAt) / (1000 * 60 * 60);
+
+        if (hoursSinceExpiry < RESOLUTION_WAIT_HOURS) {
+          // Still within wait window — skip and retry next cycle
+          logger.info('[settlement][wait] Waiting for Polymarket resolution', {
+            city: position.city, targetDate: position.targetDate,
+            marketId: position.marketId.slice(0, 12),
+            hoursSinceExpiry: hoursSinceExpiry.toFixed(1),
+            maxWaitHours: RESOLUTION_WAIT_HOURS,
+          });
+          continue;
+        }
+
+        // Exceeded wait time — fall through to Open-Meteo / simulation
+        logger.warn('[settlement][timeout] Polymarket resolution timeout, using fallback', {
+          city: position.city, targetDate: position.targetDate,
+          hoursSinceExpiry: hoursSinceExpiry.toFixed(1),
         });
+
+        // --- Priority 2: Open-Meteo actual temperature ---
+        const actualResult = await getActualTemperature(position.city, position.targetDate);
+
+        if (actualResult) {
+          settlementTemp = actualResult.temp;
+          settlementSource = actualResult.source;
+          yesOutcome = isActualInBucket(settlementTemp, position.bucketLabel, position.targetTemp);
+          isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
+          logger.info('[settlement][actual] Using actual temperature for settlement', {
+            city: position.city, targetDate: position.targetDate,
+            actualTemp: settlementTemp, rawTemp: actualResult.rawTemp.toFixed(1),
+            forecastMax: forecastMax.toFixed(1), error: (settlementTemp - forecastMax).toFixed(1),
+            source: actualResult.source,
+          });
+        } else if (config.tradingMode === 'simulation') {
+          // --- Priority 3: Simulation (last resort) ---
+          const noise = normalRandom() * forecastSigma;
+          settlementTemp = Math.round(forecastMax + noise);
+          settlementSource = 'simulation';
+          yesOutcome = isActualInBucket(settlementTemp, position.bucketLabel, position.targetTemp);
+          isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
+          logger.debug('[settlement][sim] Using simulated temperature', {
+            city: position.city, forecastMax: forecastMax.toFixed(1),
+            noise: noise.toFixed(2), sigma: forecastSigma.toFixed(2), settlementTemp,
+          });
+        } else {
+          logger.warn('[settlement][skip] No resolution source available', {
+            city: position.city, targetDate: position.targetDate, mode: config.tradingMode,
+          });
+          continue;
+        }
       } else {
-        // Shadow/live mode: skip settlement if actual data not available
-        logger.warn('[settlement][skip] Actual temperature not available, skipping settlement', {
-          city: position.city, targetDate: position.targetDate,
-          mode: config.tradingMode,
+        // Gamma API call failed — fall through to Open-Meteo / simulation
+        logger.warn('[settlement][gamma-fail] Could not check Polymarket, using fallback', {
+          city: position.city, marketId: position.marketId.slice(0, 12),
         });
-        continue;
+
+        const actualResult = await getActualTemperature(position.city, position.targetDate);
+
+        if (actualResult) {
+          settlementTemp = actualResult.temp;
+          settlementSource = actualResult.source;
+          yesOutcome = isActualInBucket(settlementTemp, position.bucketLabel, position.targetTemp);
+          isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
+        } else if (config.tradingMode === 'simulation') {
+          const noise = normalRandom() * forecastSigma;
+          settlementTemp = Math.round(forecastMax + noise);
+          settlementSource = 'simulation';
+          yesOutcome = isActualInBucket(settlementTemp, position.bucketLabel, position.targetTemp);
+          isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
+        } else {
+          continue;
+        }
       }
-
-      // Determine if actual temp falls in the bucket (YES outcome)
-      const yesOutcome = isActualInBucket(
-        settlementTemp,
-        position.bucketLabel,
-        position.targetTemp
-      );
-
-      // For BUY_NO: win if YES did NOT happen (temp NOT in bucket)
-      // For BUY_YES: win if YES happened (temp IS in bucket)
-      const isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
 
       // Calculate PnL
       // Win: shares pay out $1 each → pnl = shares - totalCost
@@ -195,13 +256,13 @@ export async function settleExpiredPositions(): Promise<{
       const settledAt = new Date().toISOString();
 
       // Update position status (with settlement audit data)
-      updatePositionStatus(position.positionId, status, pnl, settledAt, settlementTemp, settlementSource);
+      updatePositionStatus(position.positionId, status, pnl, settledAt, settlementTemp ?? undefined, settlementSource);
 
       // Update trade status (with settlement audit data)
-      updateTradeStatus(trade.tradeId, status, pnl, settlementTemp, settledAt, settlementSource);
+      updateTradeStatus(trade.tradeId, status, pnl, settlementTemp ?? undefined, settledAt, settlementSource);
 
-      // Update calibration data (EWMA bias correction)
-      if (trade.forecastMax != null && trade.dataSource) {
+      // Update calibration data (EWMA bias correction) — only if we have actual temp
+      if (trade.forecastMax != null && trade.dataSource && settlementTemp != null) {
         updateCalibration(
           position.city,
           trade.dataSource as ForecastSource,
@@ -210,22 +271,24 @@ export async function settleExpiredPositions(): Promise<{
         );
       }
 
-      // Update forecast_history with actual temperature
-      updateForecastActual(
-        position.city,
-        position.targetDate,
-        settlementTemp,
-        settlementSource
-      );
+      // Update forecast_history with actual temperature — only if we have actual temp
+      if (settlementTemp != null) {
+        updateForecastActual(
+          position.city,
+          position.targetDate,
+          settlementTemp,
+          settlementSource
+        );
+      }
 
       logger.info('[settlement][settled] Position settled', {
         positionId: position.positionId.slice(0, 8),
         city: position.city,
         targetDate: position.targetDate,
         bucket: position.bucketLabel,
-        settlementTemp,
+        settlementTemp: settlementTemp ?? 'N/A (polymarket resolution)',
         forecastMax: forecastMax.toFixed(1),
-        forecastError: (settlementTemp - forecastMax).toFixed(1),
+        forecastError: settlementTemp != null ? (settlementTemp - forecastMax).toFixed(1) : 'N/A',
         settlementSource,
         yesOutcome,
         side: position.side,

@@ -1,8 +1,9 @@
 # Engineering Analysis & Questions for Strategy Designer
 
-**Date:** 2026-03-26
+**Date:** 2026-03-26 (Updated)
 **Author:** Engineering (Capy)
 **Context:** Day 5 analysis cross-validated with SYSTEM_ANALYSIS_20260326.md
+**Update:** Added Polymarket real settlement integration (replaces simulation)
 
 ---
 
@@ -168,6 +169,68 @@ Paris -$25.65 is a legacy large position ($25.65 cost). Chicago and Wuhan are al
 
 ---
 
-*Report generated: 2026-03-26*
-*Next settlement: 2026-03-27 ~12:00 UTC (74 positions)*
-*Open-Meteo fix: deployed, pending verification at next settlement*
+---
+
+## Part 6: Polymarket Real Settlement Integration (NEW)
+
+### Problem
+
+The simulation settlement uses `forecastMax + Gaussian noise` — our OWN data with random noise. This produces meaningless win rates (96.7%) that do not reflect real market outcomes.
+
+### Solution Implemented
+
+New settlement priority chain:
+
+```
+1. Polymarket Resolution (BEST) — Query Gamma API for actual market outcome
+   → outcomePrices=["0","1"] = NO wins, ["1","0"] = YES wins
+   → 100% accurate, matches real trading P&L
+
+2. Open-Meteo Actual Temp (GOOD) — Real weather observation
+   → Used for calibration even when Polymarket resolves
+   → Also used as fallback if Gamma API fails
+
+3. Simulation Noise (LAST RESORT) — Only after 24h timeout
+   → forecastMax + normalRandom() * sigma
+   → Should rarely be needed now
+```
+
+### Key Discovery: Polymarket Settlement Timing
+
+From Chicago 03-25 data:
+- `endDate: 2026-03-25T12:00:00Z` (market STOPS TRADING at noon UTC)
+- `closedTime: 17:37 ~ 22:33 UTC` (oracle resolves 5-10h LATER)
+- `automaticallyResolved: true`
+
+This means our system will now:
+1. At noon UTC: positions expire, start checking for Polymarket resolution
+2. Polymarket hasn't resolved yet → system WAITS (logs `[settlement][wait]`)
+3. Every 5 minutes, re-checks
+4. ~5-10h later: Polymarket resolves → system settles with `source=polymarket`
+5. After 24h timeout: falls back to Open-Meteo / simulation
+
+### Impact
+
+- Win rate will now reflect REAL Polymarket outcomes
+- PnL will be 100% accurate for real trading validation
+- No more "simulation" settlements unless Gamma API is completely unreachable
+- Answers Q1 partially: `endDate` IS the targetDate at noon UTC, but resolution happens later
+
+### Verification
+
+Expected log pattern after deployment:
+```
+[settlement][start] Checking for expired positions
+[settlement][batch] Found expired positions to settle {count: 74}
+[settlement][wait] Waiting for Polymarket resolution {hoursSinceExpiry: "0.1", maxWaitHours: 24}
+... (positions remain pending for ~5-10h) ...
+[gamma][resolution] Market resolved {yesWins: false, closedTime: "2026-03-27T17:30:00Z"}
+[settlement][polymarket] Using Polymarket resolution {yesOutcome: false, isWin: true, source: "polymarket"}
+[settlement][settled] Position settled {settlementSource: "polymarket", result: "settled_win"}
+```
+
+---
+
+*Report generated: 2026-03-26 (updated with Polymarket settlement integration)*
+*Next settlement: 2026-03-27 ~17:00-22:00 UTC (74 positions, awaiting Polymarket resolution)*
+*Settlement sources: Polymarket resolution (primary) > Open-Meteo (fallback) > Simulation (last resort)*

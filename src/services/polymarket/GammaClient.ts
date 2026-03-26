@@ -183,6 +183,90 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
   }
 }
 
+// ============================================================
+// Market Resolution Query
+// ============================================================
+
+export interface MarketResolution {
+  resolved: boolean;       // Whether the market has been resolved
+  yesWins: boolean;        // True if YES outcome won
+  closedTime: string | null;  // When the market was resolved
+  source: string;          // 'polymarket'
+}
+
+/**
+ * Check if a specific market has been resolved on Polymarket.
+ *
+ * After a market's endDate passes, Polymarket's oracle automatically
+ * resolves it within ~5-10 hours. Resolution is indicated by:
+ * - closed=true
+ * - outcomePrices=["1","0"] (YES wins) or ["0","1"] (NO wins)
+ *
+ * @param marketId - Gamma market ID
+ * @returns Resolution result, or null if the API call fails
+ */
+export async function getMarketResolution(marketId: string): Promise<MarketResolution | null> {
+  try {
+    const url = `${config.gammaApiUrl}/markets/${marketId}`;
+    const t0 = Date.now();
+    const response = await fetch(url);
+    const latencyMs = Date.now() - t0;
+
+    if (!response.ok) {
+      logger.warn('[gamma][resolution] API request failed', { marketId, status: response.status, latencyMs });
+      return null;
+    }
+
+    const market = await response.json() as GammaMarket & {
+      closed?: boolean;
+      closedTime?: string;
+      resolvedBy?: string;
+      automaticallyResolved?: boolean;
+    };
+
+    if (!market.closed) {
+      logger.debug('[gamma][resolution] Market not yet resolved', { marketId, latencyMs });
+      return { resolved: false, yesWins: false, closedTime: null, source: 'polymarket' };
+    }
+
+    // Parse outcome prices to determine winner
+    let outcomePrices: number[] = [];
+    try {
+      const pricesArray = JSON.parse(market.outcomePrices);
+      outcomePrices = pricesArray.map((p: string) => parseFloat(p));
+    } catch {
+      logger.warn('[gamma][resolution] Failed to parse outcome prices', { marketId, outcomePrices: market.outcomePrices });
+      return null;
+    }
+
+    // outcomePrices[0] = YES price, outcomePrices[1] = NO price
+    // Resolved: ["1","0"] = YES wins, ["0","1"] = NO wins
+    const yesWins = outcomePrices[0] >= 0.99;
+
+    logger.info('[gamma][resolution] Market resolved', {
+      marketId,
+      yesWins,
+      outcomePrices: outcomePrices.map(p => p.toFixed(2)).join(','),
+      closedTime: market.closedTime || 'unknown',
+      resolvedBy: market.resolvedBy?.slice(0, 10) || 'unknown',
+      automaticallyResolved: market.automaticallyResolved,
+      latencyMs,
+    });
+
+    return {
+      resolved: true,
+      yesWins,
+      closedTime: market.closedTime || null,
+      source: 'polymarket',
+    };
+  } catch (error) {
+    logger.warn('[gamma][resolution] Exception checking resolution', {
+      marketId, error: (error as Error).message,
+    });
+    return null;
+  }
+}
+
 /**
  * Parse event slug to extract city and date.
  * Format: highest-temperature-in-{city}-on-{month}-{day}-{year}
