@@ -150,6 +150,11 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
   logger.info('[WeatherEngine] Executing trading signals...');
   const trades: TradeRecord[] = [];
 
+  // Hoist open positions query outside loop for performance (avoid 50-100 DB queries per cycle).
+  // Track new positions added during this execution batch for accurate concentration checks.
+  const openPositionsAtStart = getOpenPositions();
+  const newTargetDates: string[] = [];
+
   for (const signal of signals) {
     // Refresh portfolio snapshot EACH iteration to reflect capital used by prior trades
     const portfolio = getPortfolioSnapshot();
@@ -187,19 +192,25 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
 
     // --- P3: Date Concentration Limit ---
     // Max 50% of open positions on any single target date (60% if <3 active dates)
-    const openPositions = getOpenPositions();
-    if (openPositions.length > 0) {
-      const dateCount = openPositions.filter(p => p.targetDate === signal.targetDate).length;
-      const uniqueDates = new Set(openPositions.map(p => p.targetDate)).size;
+    // Uses projected ratio (after adding this position) to avoid off-by-one
+    const allDates = [
+      ...openPositionsAtStart.map(p => p.targetDate),
+      ...newTargetDates,
+    ];
+    const totalPositions = allDates.length;
+    if (totalPositions > 0) {
+      const dateCount = allDates.filter(d => d === signal.targetDate).length;
+      const uniqueDates = new Set(allDates).size;
       const maxConcentration = uniqueDates < 3 ? 0.60 : 0.50;
-      const currentConcentration = dateCount / openPositions.length;
+      // Projected concentration AFTER adding this position
+      const projectedConcentration = (dateCount + 1) / (totalPositions + 1);
 
-      if (currentConcentration >= maxConcentration) {
+      if (projectedConcentration >= maxConcentration) {
         logger.info('[execute][reject][date-concentration] Date concentration limit exceeded', {
           signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
           city: signal.city, targetDate: signal.targetDate,
-          dateCount, totalPositions: openPositions.length,
-          concentration: (currentConcentration * 100).toFixed(1) + '%',
+          dateCount, totalPositions,
+          projectedConcentration: (projectedConcentration * 100).toFixed(1) + '%',
           maxConcentration: (maxConcentration * 100).toFixed(0) + '%',
           uniqueDates,
         });
@@ -384,6 +395,9 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
 
       insertPosition(position);
 
+      // Track new position's target date for concentration checks
+      newTargetDates.push(signal.targetDate);
+
       // Mark signal as executed
       markSignalExecuted(signal.signalId);
 
@@ -566,7 +580,11 @@ function evaluateW1(
   // --- Extreme Bucket Guard (P2) ---
   // BUY_NO is "small win, large loss" (loss:win ratio 4:1 to 24:1).
   // Filter out bets where tail risk is unacceptable.
-  const sigmaDistance = Math.abs(forecast.calibratedMax - market.bucket.low) / forecast.calibratedSigma;
+  // Use boundary temp: lower_bound uses high, upper_bound uses low, others use low
+  const bucketTemp = market.bucket.type === 'lower_bound' ? market.bucket.high
+    : market.bucket.type === 'range' ? (market.bucket.low + market.bucket.high) / 2
+    : market.bucket.low;
+  const sigmaDistance = Math.abs(forecast.calibratedMax - bucketTemp) / forecast.calibratedSigma;
 
   // Rule 1: forecastProb too high — tail risk unacceptable for BUY_NO
   if (forecastProbability > 0.08) {
@@ -697,7 +715,12 @@ function evaluateW2(
   }
 
   // --- Extreme Bucket Guard (P2) ---
-  const sigmaDistance = distance / forecast.calibratedSigma;
+  // Use absolute distance to bucket boundary (not clamped distance) for sigma calculation.
+  // For lower_bound, use bucket.high; for upper_bound, use bucket.low; for range, use midpoint.
+  const w2BucketTemp = bucket.type === 'lower_bound' ? bucket.high
+    : bucket.type === 'range' ? (bucket.low + bucket.high) / 2
+    : bucket.low;
+  const sigmaDistance = Math.abs(forecast.calibratedMax - w2BucketTemp) / forecast.calibratedSigma;
 
   // Rule 1: forecastProb too high — tail risk unacceptable for BUY_NO
   if (forecastProbability > 0.08) {
