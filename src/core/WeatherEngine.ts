@@ -185,6 +185,28 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       break;
     }
 
+    // --- P3: Date Concentration Limit ---
+    // Max 50% of open positions on any single target date (60% if <3 active dates)
+    const openPositions = getOpenPositions();
+    if (openPositions.length > 0) {
+      const dateCount = openPositions.filter(p => p.targetDate === signal.targetDate).length;
+      const uniqueDates = new Set(openPositions.map(p => p.targetDate)).size;
+      const maxConcentration = uniqueDates < 3 ? 0.60 : 0.50;
+      const currentConcentration = dateCount / openPositions.length;
+
+      if (currentConcentration >= maxConcentration) {
+        logger.info('[execute][reject][date-concentration] Date concentration limit exceeded', {
+          signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
+          city: signal.city, targetDate: signal.targetDate,
+          dateCount, totalPositions: openPositions.length,
+          concentration: (currentConcentration * 100).toFixed(1) + '%',
+          maxConcentration: (maxConcentration * 100).toFixed(0) + '%',
+          uniqueDates,
+        });
+        continue;
+      }
+    }
+
     // Save signal to database
     insertSignal(signal);
 
@@ -218,6 +240,23 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       });
       markSignalRejected(signal.signalId, kellyResult.limitReason || 'Position size below minimum');
       continue;
+    }
+
+    // --- Extreme Bucket Guard Rule 3 (P2): Large bets need wider sigma margin ---
+    // cost > $15 AND sigma_distance < 3.5 → reject
+    if (kellyResult.size > 15) {
+      const bucketTemp = signal.bucket.type === 'lower_bound' ? signal.bucket.high : signal.bucket.low;
+      const sigmaDistExec = Math.abs(signal.forecastMax - bucketTemp) / signal.forecastSigma;
+      if (sigmaDistExec < 3.5) {
+        logger.info('[execute][reject][extreme-bucket] Large position too close to forecast', {
+          signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
+          city: signal.city, bucket: signal.bucket.label,
+          kellySize: kellyResult.size.toFixed(2), sigmaDistance: sigmaDistExec.toFixed(1),
+          thresholdSize: 15, thresholdSigma: 3.5,
+        });
+        markSignalRejected(signal.signalId, `Extreme bucket guard: $${kellyResult.size.toFixed(2)} position at ${sigmaDistExec.toFixed(1)} sigma`);
+        continue;
+      }
     }
 
     // Enforce minimum position size floor (strategy compliance)
@@ -524,6 +563,29 @@ function evaluateW1(
     return null;
   }
 
+  // --- Extreme Bucket Guard (P2) ---
+  // BUY_NO is "small win, large loss" (loss:win ratio 4:1 to 24:1).
+  // Filter out bets where tail risk is unacceptable.
+  const sigmaDistance = Math.abs(forecast.calibratedMax - market.bucket.low) / forecast.calibratedSigma;
+
+  // Rule 1: forecastProb too high — tail risk unacceptable for BUY_NO
+  if (forecastProbability > 0.08) {
+    logger.info('[w1][reject][extreme-bucket] Forecast probability too high for BUY_NO', {
+      ...ctx, targetDate, forecastProb: forecastProbability.toFixed(4),
+      threshold: 0.08, sigmaDistance: sigmaDistance.toFixed(1),
+    });
+    return null;
+  }
+
+  // Rule 2: expensive NO + close to forecast — high cost, high risk
+  if (noPrice > 0.92 && sigmaDistance < 4) {
+    logger.info('[w1][reject][extreme-bucket] NO price too high for sigma distance', {
+      ...ctx, targetDate, noPrice: noPrice.toFixed(3), sigmaDistance: sigmaDistance.toFixed(1),
+      thresholdPrice: 0.92, thresholdSigma: 4,
+    });
+    return null;
+  }
+
   logger.info('[w1][signal] Signal generated', {
     ...ctx, targetDate, edgeCents: edgeCents.toFixed(2), confidence: confidence.toFixed(3),
     forecastMax: forecast.calibratedMax.toFixed(1), sigma: forecast.calibratedSigma.toFixed(2),
@@ -631,6 +693,27 @@ function evaluateW2(
   // Check edge meets minimum (skip low/negative-edge signals)
   if (edgeCents < config.w2.minEdgeCents) {
     logger.debug('[w2][skip] Edge below minimum', { ...ctx, edgeCents: edgeCents.toFixed(2), minEdge: config.w2.minEdgeCents });
+    return null;
+  }
+
+  // --- Extreme Bucket Guard (P2) ---
+  const sigmaDistance = distance / forecast.calibratedSigma;
+
+  // Rule 1: forecastProb too high — tail risk unacceptable for BUY_NO
+  if (forecastProbability > 0.08) {
+    logger.info('[w2][reject][extreme-bucket] Forecast probability too high for BUY_NO', {
+      ...ctx, targetDate, forecastProb: forecastProbability.toFixed(4),
+      threshold: 0.08, sigmaDistance: sigmaDistance.toFixed(1),
+    });
+    return null;
+  }
+
+  // Rule 2: expensive NO + close to forecast — high cost, high risk
+  if (noPrice > 0.92 && sigmaDistance < 4) {
+    logger.info('[w2][reject][extreme-bucket] NO price too high for sigma distance', {
+      ...ctx, targetDate, noPrice: noPrice.toFixed(3), sigmaDistance: sigmaDistance.toFixed(1),
+      thresholdPrice: 0.92, thresholdSigma: 4,
+    });
     return null;
   }
 

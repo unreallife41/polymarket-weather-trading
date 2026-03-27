@@ -3,6 +3,7 @@
 // ============================================================
 
 import logger from '../../utils/logger';
+import { withRetryIf, RetryableErrors } from '../../utils/retry';
 import { WeatherEvent, WeatherMarket, TemperatureBucket, TempUnit } from '../../types';
 import { config } from '../../config';
 import { getCityFromSlug } from '../../config/cities';
@@ -40,16 +41,31 @@ interface GammaMarket {
 export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
   try {
     const url = `${config.gammaApiUrl}/events?tag_slug=weather&closed=false&limit=200`;
-    const t0 = Date.now();
-    const response = await fetch(url);
-    const latencyMs = Date.now() - t0;
 
-    if (!response.ok) {
-      logger.error('[gamma][error] API request failed', { status: response.status, latencyMs });
-      return [];
-    }
+    const events = await withRetryIf<GammaEvent[]>(
+      async () => {
+        const t0 = Date.now();
+        const response = await fetch(url);
+        const latencyMs = Date.now() - t0;
 
-    const events = await response.json() as GammaEvent[];
+        if (!response.ok) {
+          throw new Error(`Gamma API ${response.status}: ${response.statusText} (${latencyMs}ms)`);
+        }
+
+        return await response.json() as GammaEvent[];
+      },
+      (error) => RetryableErrors.isRetryable(error),
+      {
+        maxRetries: 3,
+        baseDelayMs: 5000,
+        maxDelayMs: 45000,
+        onRetry: (error, attempt) => {
+          logger.warn('[gamma][retry] Retrying discovery', {
+            attempt, error: error.message,
+          });
+        },
+      }
+    );
 
     // Filter and parse weather events
     const weatherEvents: WeatherEvent[] = [];
@@ -174,7 +190,6 @@ export async function discoverWeatherEvents(): Promise<WeatherEvent[]> {
       parseFailures: parseFailCount, cityMisses: cityMissCount,
       marketParseFailures: marketParseFailCount,
       totalVolume: totalVol.toFixed(0), totalLiquidity: totalLiq.toFixed(0),
-      latencyMs,
     });
     return weatherEvents;
   } catch (error) {
@@ -208,24 +223,44 @@ export interface MarketResolution {
 export async function getMarketResolution(marketId: string): Promise<MarketResolution | null> {
   try {
     const url = `${config.gammaApiUrl}/markets/${marketId}`;
-    const t0 = Date.now();
-    const response = await fetch(url);
-    const latencyMs = Date.now() - t0;
 
-    if (!response.ok) {
-      logger.warn('[gamma][resolution] API request failed', { marketId, status: response.status, latencyMs });
-      return null;
-    }
-
-    const market = await response.json() as GammaMarket & {
+    const market = await withRetryIf<GammaMarket & {
       closed?: boolean;
       closedTime?: string;
       resolvedBy?: string;
       automaticallyResolved?: boolean;
-    };
+    }>(
+      async () => {
+        const t0 = Date.now();
+        const response = await fetch(url);
+        const latencyMs = Date.now() - t0;
+
+        if (!response.ok) {
+          throw new Error(`Gamma API ${response.status}: ${response.statusText} (${latencyMs}ms)`);
+        }
+
+        return await response.json() as GammaMarket & {
+          closed?: boolean;
+          closedTime?: string;
+          resolvedBy?: string;
+          automaticallyResolved?: boolean;
+        };
+      },
+      (error) => RetryableErrors.isRetryable(error),
+      {
+        maxRetries: 3,
+        baseDelayMs: 5000,
+        maxDelayMs: 45000,
+        onRetry: (error, attempt) => {
+          logger.warn('[gamma][retry] Retrying resolution check', {
+            marketId, attempt, error: error.message,
+          });
+        },
+      }
+    );
 
     if (!market.closed) {
-      logger.debug('[gamma][resolution] Market not yet resolved', { marketId, latencyMs });
+      logger.debug('[gamma][resolution] Market not yet resolved', { marketId });
       return { resolved: false, yesWins: false, closedTime: null, source: 'polymarket' };
     }
 
@@ -250,7 +285,6 @@ export async function getMarketResolution(marketId: string): Promise<MarketResol
       closedTime: market.closedTime || 'unknown',
       resolvedBy: market.resolvedBy?.slice(0, 10) || 'unknown',
       automaticallyResolved: market.automaticallyResolved,
-      latencyMs,
     });
 
     return {

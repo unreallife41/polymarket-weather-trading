@@ -118,6 +118,9 @@ export async function settleExpiredPositions(): Promise<{
   let wins = 0;
   let losses = 0;
   let totalPnl = 0;
+  let waitEarly = 0;
+  let waitResolution = 0;
+  let skipped = 0;
 
   for (const position of expired) {
     try {
@@ -165,6 +168,7 @@ export async function settleExpiredPositions(): Promise<{
           hoursSinceExpiry: hoursSinceExpiry.toFixed(1),
           minWaitHours: RESOLUTION_MIN_WAIT_HOURS,
         });
+        waitEarly++;
         continue;
       } else if (resolution && resolution.resolved) {
         // Use Polymarket's actual outcome — this is the definitive result
@@ -192,6 +196,7 @@ export async function settleExpiredPositions(): Promise<{
             hoursSinceExpiry: hoursSinceExpiry.toFixed(1),
             maxWaitHours: RESOLUTION_MAX_WAIT_HOURS,
           });
+          waitResolution++;
           continue;
         }
 
@@ -230,6 +235,7 @@ export async function settleExpiredPositions(): Promise<{
           logger.warn('[settlement][skip] No resolution source available', {
             city: position.city, targetDate: position.targetDate, mode: config.tradingMode,
           });
+          skipped++;
           continue;
         }
       } else {
@@ -252,6 +258,7 @@ export async function settleExpiredPositions(): Promise<{
           yesOutcome = isActualInBucket(settlementTemp, position.bucketLabel, position.targetTemp);
           isWin = position.side === 'BUY_NO' ? !yesOutcome : yesOutcome;
         } else {
+          skipped++;
           continue;
         }
       }
@@ -324,8 +331,13 @@ export async function settleExpiredPositions(): Promise<{
   const snapshot = getPortfolioSnapshot();
   insertPortfolioSnapshot(snapshot);
 
+  const actualSettled = wins + losses;
   logger.info('[settlement][summary] Settlement complete', {
-    settled: expired.length,
+    checked: expired.length,
+    settled: actualSettled,
+    waitEarly,
+    waitResolution,
+    skipped,
     wins,
     losses,
     totalPnl: totalPnl.toFixed(2),
@@ -337,5 +349,5 @@ export async function settleExpiredPositions(): Promise<{
     },
   });
 
-  return { settled: expired.length, wins, losses, totalPnl };
+  return { settled: actualSettled, wins, losses, totalPnl };
 }
