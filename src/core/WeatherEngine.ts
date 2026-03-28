@@ -256,7 +256,9 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     // --- Extreme Bucket Guard Rule 3 (P2): Large bets need wider sigma margin ---
     // cost > $15 AND sigma_distance < 3.5 → reject
     if (kellyResult.size > 15) {
-      const bucketTemp = signal.bucket.type === 'lower_bound' ? signal.bucket.high : signal.bucket.low;
+      const bucketTemp = signal.bucket.type === 'lower_bound' ? signal.bucket.high
+        : signal.bucket.type === 'range' ? (signal.bucket.low + signal.bucket.high) / 2
+        : signal.bucket.low;
       const sigmaDistExec = Math.abs(signal.forecastMax - bucketTemp) / signal.forecastSigma;
       if (sigmaDistExec < 3.5) {
         logger.info('[execute][reject][extreme-bucket] Large position too close to forecast', {
