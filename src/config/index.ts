@@ -69,6 +69,12 @@ export const config = {
     minBookDepth: parseFloat(process.env.MIN_BOOK_DEPTH || '50'),
     minBoundaryDistanceC: 1.0,
     minBoundaryDistanceF: 2.0,
+    // Source variance buffer: accounts for systematic difference between
+    // our data source (Open-Meteo/OpenWeather/NWS) and Polymarket's settlement
+    // source (Weather Underground). Applied via quadrature addition to sigma.
+    // Chengdu loss (Day 7): 3C+ gap between OpenWeather and Weather Underground.
+    sourceVarianceC: parseFloat(process.env.SOURCE_VARIANCE_C || '2.0'),   // international cities
+    sourceVarianceF: parseFloat(process.env.SOURCE_VARIANCE_F || '1.0'),   // US cities (NWS closer to WU)
     minCalibrationSamples: 7,
     minCalibrationSamplesSeoul: 14,
     maxCalibrationMaeC: 3.0,
