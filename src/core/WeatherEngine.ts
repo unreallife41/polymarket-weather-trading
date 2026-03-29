@@ -86,6 +86,12 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
       continue;
     }
 
+    // P0-3: City blacklist — skip cities with known large data source divergence
+    if (config.risk.cityBlacklist.includes(event.city)) {
+      logger.debug('[evaluate][skip][blacklist] City paused due to data source divergence', { city: event.city });
+      continue;
+    }
+
     // Get forecast for this city/date
     const rawForecast = await getForecast(event.city, event.targetDate);
     if (!rawForecast) {
@@ -129,6 +135,24 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
         event.targetDate
       );
       if (w2Signal) signals.push(w2Signal);
+    }
+
+    // P2-8: BUY_YES shadow evaluation (non-blocking, log-only)
+    const buyYesShadows = evaluateBuyYesShadow(
+      event.markets, forecast, probabilities, event.city, event.targetDate
+    );
+    if (buyYesShadows.length > 0) {
+      for (const shadow of buyYesShadows) {
+        logger.info('[buy-yes][shadow] BUY_YES opportunity detected', {
+          city: shadow.city, targetDate: shadow.targetDate,
+          bucket: shadow.bucket, yesPrice: shadow.yesPrice.toFixed(3),
+          forecastProb: shadow.forecastProb.toFixed(4),
+          edgeCents: shadow.edgeCents.toFixed(1),
+          breakEvenWR: (shadow.breakEvenWR * 100).toFixed(1) + '%',
+          potentialWin: shadow.potentialPnlWin.toFixed(2),
+          potentialLoss: shadow.potentialPnlLoss.toFixed(2),
+        });
+      }
     }
   }
 
@@ -242,6 +266,12 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       minOrderSize: config.sizing.minOrderSize,
     });
 
+    // P0-1: Hard dollar cap per position — controls max single-trade loss
+    if (kellyResult.size > config.sizing.maxPositionCost) {
+      kellyResult.size = config.sizing.maxPositionCost;
+      kellyResult.limitReason = `Capped at $${config.sizing.maxPositionCost} max position cost`;
+    }
+
     if (kellyResult.size === 0) {
       logger.info('[kelly][reject] Position size below minimum', {
         signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
@@ -254,8 +284,8 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     }
 
     // --- Extreme Bucket Guard Rule 3 (P2): Large bets need wider sigma margin ---
-    // cost > $15 AND sigma_distance < 3.5 → reject
-    if (kellyResult.size > 15) {
+    // cost > maxPositionCost AND sigma_distance < 3.5 → reject
+    if (kellyResult.size > config.sizing.maxPositionCost) {
       const bucketTemp = signal.bucket.type === 'lower_bound' ? signal.bucket.high
         : signal.bucket.type === 'range' ? (signal.bucket.low + signal.bucket.high) / 2
         : signal.bucket.low;
@@ -265,7 +295,7 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
           signalId: signal.signalId.slice(0, 8), strategy: signal.strategy,
           city: signal.city, bucket: signal.bucket.label,
           kellySize: kellyResult.size.toFixed(2), sigmaDistance: sigmaDistExec.toFixed(1),
-          thresholdSize: 15, thresholdSigma: 3.5,
+          thresholdSize: config.sizing.maxPositionCost, thresholdSigma: 3.5,
         });
         markSignalRejected(signal.signalId, `Extreme bucket guard: $${kellyResult.size.toFixed(2)} position at ${sigmaDistExec.toFixed(1)} sigma`);
         continue;
@@ -589,16 +619,17 @@ function evaluateW1(
   const sigmaDistance = Math.abs(forecast.calibratedMax - bucketTemp) / forecast.calibratedSigma;
 
   // Rule 1: forecastProb too high — tail risk unacceptable for BUY_NO
-  if (forecastProbability > 0.08) {
+  const maxProbBuyNo = config.risk.maxForecastProbBuyNo;
+  if (forecastProbability > maxProbBuyNo) {
     logger.info('[w1][reject][extreme-bucket] Forecast probability too high for BUY_NO', {
       ...ctx, targetDate, forecastProb: forecastProbability.toFixed(4),
-      threshold: 0.08, sigmaDistance: sigmaDistance.toFixed(1),
+      threshold: maxProbBuyNo, sigmaDistance: sigmaDistance.toFixed(1),
     });
     return null;
   }
 
   // Rule 2: expensive NO + close to forecast — high cost, high risk
-  if (noPrice > 0.92 && sigmaDistance < 4) {
+  if (noPrice > config.w1.maxNoPrice && sigmaDistance < 4) {
     logger.info('[w1][reject][extreme-bucket] NO price too high for sigma distance', {
       ...ctx, targetDate, noPrice: noPrice.toFixed(3), sigmaDistance: sigmaDistance.toFixed(1),
       thresholdPrice: 0.92, thresholdSigma: 4,
@@ -725,16 +756,17 @@ function evaluateW2(
   const sigmaDistance = Math.abs(forecast.calibratedMax - w2BucketTemp) / forecast.calibratedSigma;
 
   // Rule 1: forecastProb too high — tail risk unacceptable for BUY_NO
-  if (forecastProbability > 0.08) {
+  const w2MaxProbBuyNo = config.risk.maxForecastProbBuyNo;
+  if (forecastProbability > w2MaxProbBuyNo) {
     logger.info('[w2][reject][extreme-bucket] Forecast probability too high for BUY_NO', {
       ...ctx, targetDate, forecastProb: forecastProbability.toFixed(4),
-      threshold: 0.08, sigmaDistance: sigmaDistance.toFixed(1),
+      threshold: w2MaxProbBuyNo, sigmaDistance: sigmaDistance.toFixed(1),
     });
     return null;
   }
 
   // Rule 2: expensive NO + close to forecast — high cost, high risk
-  if (noPrice > 0.92 && sigmaDistance < 4) {
+  if (noPrice > config.w1.maxNoPrice && sigmaDistance < 4) {
     logger.info('[w2][reject][extreme-bucket] NO price too high for sigma distance', {
       ...ctx, targetDate, noPrice: noPrice.toFixed(3), sigmaDistance: sigmaDistance.toFixed(1),
       thresholdPrice: 0.92, thresholdSigma: 4,
@@ -782,6 +814,69 @@ function evaluateW2(
   };
 
   return signal;
+}
+
+// ============================================================
+// P2-8: BUY_YES Shadow Evaluation (simulation comparison only)
+// Evaluates what BUY_YES signals would look like for the most
+// likely bucket. Does NOT generate executable signals — only logs
+// for strategy comparison with actual Polymarket outcomes.
+// ============================================================
+
+interface BuyYesShadowSignal {
+  city: string;
+  targetDate: string;
+  bucket: string;
+  yesPrice: number;
+  forecastProb: number;
+  edgeCents: number;
+  potentialPnlWin: number;  // per $1 invested
+  potentialPnlLoss: number;
+  breakEvenWR: number;
+}
+
+function evaluateBuyYesShadow(
+  markets: WeatherMarket[],
+  forecast: CalibratedForecast,
+  probabilities: number[],
+  city: string,
+  targetDate: string,
+): BuyYesShadowSignal[] {
+  const shadows: BuyYesShadowSignal[] = [];
+
+  for (let i = 0; i < markets.length; i++) {
+    const market = markets[i];
+    const forecastProb = probabilities[i];
+    const yesPrice = market.yesPrice;
+
+    // BUY_YES: we want high-probability buckets with cheap YES prices
+    // Edge = forecastProb - yesPrice (positive means underpriced YES)
+    const edgeCents = (forecastProb - yesPrice) * 100;
+
+    // Only log if there's meaningful edge (>3 cents) and high probability
+    if (edgeCents < 3 || forecastProb < 0.15) continue;
+
+    // Skip very expensive YES prices (low upside)
+    if (yesPrice > 0.85) continue;
+
+    const potentialPnlWin = (1 - yesPrice); // win per $1 risked
+    const potentialPnlLoss = -yesPrice;      // lose per $1 risked
+    const breakEvenWR = yesPrice;            // need WR > yesPrice to profit
+
+    shadows.push({
+      city,
+      targetDate,
+      bucket: market.bucket.label,
+      yesPrice,
+      forecastProb,
+      edgeCents,
+      potentialPnlWin,
+      potentialPnlLoss,
+      breakEvenWR,
+    });
+  }
+
+  return shadows;
 }
 
 // ============================================================

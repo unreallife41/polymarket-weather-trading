@@ -20,6 +20,8 @@ import {
   getPositionsByCity,
   getDailyPnl,
   getSettlementSummary,
+  getSourceDivergenceAll,
+  getCitySourceDivergence,
   getDb,
 } from '../database';
 import { config } from '../config';
@@ -417,6 +419,42 @@ export function createApp(): express.Application {
       });
     } catch (error) {
       logger.error('[API] Error in /api/pnl', { error: (error as Error).message });
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Source Divergence (P2-7: WU-OM tracking)
+  // ============================================================
+
+  /**
+   * GET /api/source-divergence
+   * Returns all source divergence records (WU vs OM temperature gaps)
+   */
+  app.get('/api/source-divergence', (req: Request, res: Response) => {
+    try {
+      const limit = parseInt(req.query.limit as string) || 200;
+      const records = getSourceDivergenceAll(limit);
+
+      // Also compute per-city summary stats
+      const cityStats: Record<string, any> = {};
+      const citiesInRecords = [...new Set(records.map(r => r.city))];
+      for (const city of citiesInRecords) {
+        const stats = getCitySourceDivergence(city);
+        if (stats) {
+          cityStats[city] = stats;
+        }
+      }
+
+      res.json({
+        success: true,
+        data: records,
+        cityStats,
+        count: records.length,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      logger.error('[API] Error in /api/source-divergence', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });

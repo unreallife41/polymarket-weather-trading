@@ -12,6 +12,7 @@ import {
   updateForecastActual,
   insertPortfolioSnapshot,
   getPortfolioSnapshot,
+  insertSourceDivergence,
 } from '../../database';
 import { updateCalibration } from '../calibration/BiasCalibrator';
 import { ForecastSource } from '../../types';
@@ -81,6 +82,33 @@ function isActualInBucket(
 
   // single: "13°C" or "72°F"
   return actualTemp === targetTemp;
+}
+
+/**
+ * Infer WU temperature from bucket label (midpoint for ranges).
+ * Used to approximate Weather Underground's reported temperature
+ * based on which Polymarket bucket the YES outcome resolved to.
+ */
+function inferWuTempFromBucket(bucketLabel: string | undefined, targetTemp: number): number | null {
+  if (!bucketLabel) return targetTemp;
+  const label = bucketLabel.toLowerCase();
+
+  // lower_bound: "4°C or below" — we can't infer exact temp, use targetTemp as upper bound
+  if (label.includes('or below')) return targetTemp;
+
+  // upper_bound: "20°C or higher" — we can't infer exact temp, use targetTemp as lower bound
+  if (label.includes('or higher')) return targetTemp;
+
+  // range: "56-57°F" — use midpoint
+  const rangeMatch = bucketLabel.match(/(-?\d+)-(-?\d+)/);
+  if (rangeMatch) {
+    const low = parseInt(rangeMatch[1], 10);
+    const high = parseInt(rangeMatch[2], 10);
+    return (low + high) / 2;
+  }
+
+  // single: "13°C" — exact value
+  return targetTemp;
 }
 
 /**
@@ -319,6 +347,39 @@ export async function settleExpiredPositions(): Promise<{
         shares: position.shares.toFixed(2),
         totalCost: position.totalCost.toFixed(2),
       });
+
+      // P1-6 + P2-7: Record source divergence for WU-OM tracking
+      try {
+        const wuInferred = yesOutcome
+          ? inferWuTempFromBucket(position.bucketLabel, position.targetTemp)
+          : null; // NO wins — bucket was NOT the actual, can't infer WU temp
+        const divergence = (wuInferred != null && settlementTemp != null)
+          ? wuInferred - settlementTemp
+          : null;
+
+        insertSourceDivergence({
+          city: position.city,
+          targetDate: position.targetDate,
+          bucketLabel: position.bucketLabel || `${position.targetTemp}`,
+          pmOutcome: yesOutcome ? 'yes' : 'no',
+          wuInferredTemp: wuInferred,
+          omActualTemp: settlementTemp,
+          divergence,
+          settlementSource,
+        });
+
+        if (divergence != null && Math.abs(divergence) > 2) {
+          logger.warn('[settlement][source-divergence] Large WU-OM gap detected', {
+            city: position.city, targetDate: position.targetDate,
+            bucket: position.bucketLabel, wuInferred, omActual: settlementTemp,
+            divergence: divergence.toFixed(1),
+          });
+        }
+      } catch (divErr) {
+        logger.debug('[settlement][source-divergence] Failed to record', {
+          error: (divErr as Error).message,
+        });
+      }
     } catch (error) {
       logger.error('[settlement] Error settling position', {
         positionId: position.positionId.slice(0, 8),

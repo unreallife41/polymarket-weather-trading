@@ -31,7 +31,7 @@ export const config = {
     minEdgeCents: 3,
     minNoPriceC: 0.80,
     minNoPriceF: 0.72,
-    maxNoPrice: 0.98,
+    maxNoPrice: parseFloat(process.env.W1_MAX_NO_PRICE || '0.92'),  // P1-4: lowered from 0.98
     minConfidence: 0.50,
   },
 
@@ -50,6 +50,7 @@ export const config = {
   sizing: {
     kellyMultiplier: 0.25,
     maxPositionPct: 0.025,
+    maxPositionCost: parseFloat(process.env.MAX_POSITION_COST || '5'),  // P0-1: hard dollar cap per position
     minOrderSize: parseFloat(process.env.MIN_ORDER_SIZE || '1'),
     minPositionSize: parseFloat(process.env.MIN_POSITION_SIZE || '5'),
   },
@@ -73,12 +74,16 @@ export const config = {
     // our data source (Open-Meteo/OpenWeather/NWS) and Polymarket's settlement
     // source (Weather Underground). Applied via quadrature addition to sigma.
     // Chengdu loss (Day 7): 3C+ gap between OpenWeather and Weather Underground.
-    sourceVarianceC: parseFloat(process.env.SOURCE_VARIANCE_C || '2.0'),   // international cities
-    sourceVarianceF: parseFloat(process.env.SOURCE_VARIANCE_F || '1.0'),   // US cities (NWS closer to WU)
+    sourceVarianceC: parseFloat(process.env.SOURCE_VARIANCE_C || '1.2'),   // P0-2: lowered from 2.0 (too aggressive)
+    sourceVarianceF: parseFloat(process.env.SOURCE_VARIANCE_F || '0.5'),   // P0-2: lowered from 1.0
+    // P1-5: Extreme bucket guard forecastProb threshold (was hardcoded 0.08)
+    maxForecastProbBuyNo: parseFloat(process.env.MAX_FORECAST_PROB_BUY_NO || '0.12'),
     minCalibrationSamples: 7,
     minCalibrationSamplesSeoul: 14,
     maxCalibrationMaeC: 3.0,
     maxCalibrationMaeF: 5.0,
+    // P0-3: Cities paused due to large data source divergence (OM vs WU)
+    cityBlacklist: (process.env.CITY_BLACKLIST || 'Seoul,Shanghai,Chengdu').split(',').map(s => s.trim()).filter(Boolean),
   },
 
   // Default sigma by forecast horizon

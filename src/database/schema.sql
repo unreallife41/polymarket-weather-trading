@@ -171,3 +171,25 @@ CREATE TABLE IF NOT EXISTS portfolio_snapshots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_portfolio_snapshots_created_at ON portfolio_snapshots(created_at);
+
+-- ============================================================
+-- Source Divergence Table (P2-7)
+-- Tracks WU (Polymarket) vs OM (Open-Meteo) temperature differences
+-- per city, built from Polymarket settlement outcomes
+-- ============================================================
+CREATE TABLE IF NOT EXISTS source_divergence (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  city TEXT NOT NULL,
+  target_date TEXT NOT NULL,
+  bucket_label TEXT NOT NULL,
+  pm_outcome TEXT NOT NULL,         -- 'yes' or 'no' (which token won)
+  wu_inferred_temp REAL,            -- midpoint of winning bucket (WU proxy)
+  om_actual_temp REAL,              -- Open-Meteo reported temperature
+  divergence REAL,                  -- wu_inferred - om_actual
+  settlement_source TEXT NOT NULL,  -- 'polymarket', 'open-meteo', 'simulation'
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(city, target_date, bucket_label)
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_divergence_city ON source_divergence(city);
+CREATE INDEX IF NOT EXISTS idx_source_divergence_target_date ON source_divergence(target_date);

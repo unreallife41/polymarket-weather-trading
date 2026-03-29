@@ -936,6 +936,112 @@ export function insertPortfolioSnapshot(snapshot: PortfolioSnapshot): void {
 }
 
 // ============================================================
+// Source Divergence (P2-7: WU-OM tracking)
+// ============================================================
+
+export interface SourceDivergenceRecord {
+  city: string;
+  targetDate: string;
+  bucketLabel: string;
+  pmOutcome: 'yes' | 'no';
+  wuInferredTemp: number | null;
+  omActualTemp: number | null;
+  divergence: number | null;
+  settlementSource: string;
+}
+
+/**
+ * Record source divergence when a Polymarket settlement occurs.
+ * WU inferred temp = bucket midpoint if YES wins, null if NO wins.
+ */
+export function insertSourceDivergence(record: SourceDivergenceRecord): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT OR REPLACE INTO source_divergence (
+      city, target_date, bucket_label, pm_outcome,
+      wu_inferred_temp, om_actual_temp, divergence, settlement_source
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    record.city,
+    record.targetDate,
+    record.bucketLabel,
+    record.pmOutcome,
+    record.wuInferredTemp,
+    record.omActualTemp,
+    record.divergence,
+    record.settlementSource,
+  );
+}
+
+/**
+ * Get source divergence stats for a city (for adaptive source variance).
+ * Returns { count, meanDivergence, stdDivergence } or null if insufficient data.
+ */
+export function getCitySourceDivergence(city: string): {
+  count: number;
+  meanDivergence: number;
+  stdDivergence: number;
+  absMeanDivergence: number;
+} | null {
+  if (!db) throw new Error('Database not initialized');
+
+  const row = db.prepare(`
+    SELECT
+      COUNT(*) as count,
+      AVG(divergence) as mean_div,
+      AVG(ABS(divergence)) as abs_mean_div
+    FROM source_divergence
+    WHERE city = ? AND divergence IS NOT NULL
+  `).get(city) as any;
+
+  if (!row || row.count < 3) return null;
+
+  // Calculate std deviation
+  const rows = db.prepare(`
+    SELECT divergence FROM source_divergence
+    WHERE city = ? AND divergence IS NOT NULL
+  `).all(city) as { divergence: number }[];
+
+  const mean = row.mean_div;
+  const variance = rows.reduce((sum, r) => sum + Math.pow(r.divergence - mean, 2), 0) / rows.length;
+  const std = Math.sqrt(variance);
+
+  return {
+    count: row.count,
+    meanDivergence: mean,
+    stdDivergence: std,
+    absMeanDivergence: row.abs_mean_div,
+  };
+}
+
+/**
+ * Get all source divergence records (for API/reporting).
+ */
+export function getSourceDivergenceAll(limit: number = 200): SourceDivergenceRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  return db.prepare(`
+    SELECT city, target_date, bucket_label, pm_outcome,
+           wu_inferred_temp, om_actual_temp, divergence, settlement_source
+    FROM source_divergence
+    ORDER BY created_at DESC
+    LIMIT ?
+  `).all(limit).map((row: any) => ({
+    city: row.city,
+    targetDate: row.target_date,
+    bucketLabel: row.bucket_label,
+    pmOutcome: row.pm_outcome,
+    wuInferredTemp: row.wu_inferred_temp,
+    omActualTemp: row.om_actual_temp,
+    divergence: row.divergence,
+    settlementSource: row.settlement_source,
+  }));
+}
+
+// ============================================================
 // Mapping Functions
 // ============================================================
 
