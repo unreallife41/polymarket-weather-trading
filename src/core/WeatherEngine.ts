@@ -139,13 +139,15 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
       if (w2Signal) signals.push(w2Signal);
     }
 
-    // BUY_YES Shadow evaluation (Phase 1 — record to DB, no execution)
+    // BUY_YES evaluation (Phase 2 — shadow + simulation execution)
     const buyYesShadows = evaluateBuyYesShadow(
       event.markets, forecast, probabilities, event.city, event.targetDate
     );
     if (buyYesShadows.length > 0) {
       for (const shadow of buyYesShadows) {
-        logger.info('[buy-yes][shadow] BUY_YES signal recorded', {
+        const shadowSignalId = randomUUID();
+
+        logger.info('[buy-yes][signal] BUY_YES signal generated', {
           city: shadow.city, targetDate: shadow.targetDate,
           bucket: shadow.bucket, yesPrice: shadow.yesPrice.toFixed(3),
           forecastProb: shadow.forecastProb.toFixed(4),
@@ -157,10 +159,10 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
           potentialLoss: shadow.potentialPnlLoss.toFixed(2),
         });
 
-        // Persist to shadow_signals table
+        // Still persist to shadow_signals table for GO/NO-GO tracking
         try {
           insertShadowSignal({
-            signalId: randomUUID(),
+            signalId: shadowSignalId,
             marketId: shadow.marketId,
             city: shadow.city,
             targetDate: shadow.targetDate,
@@ -187,6 +189,33 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
           logger.debug('[buy-yes][shadow] Failed to persist shadow signal', {
             error: (err as Error).message, city: shadow.city, bucket: shadow.bucket,
           });
+        }
+
+        // Convert shadow to TradingSignal and push into execution pipeline
+        const market = event.markets.find(m => m.marketId === shadow.marketId);
+        if (market) {
+          const buyYesSignal: TradingSignal = {
+            signalId: shadowSignalId,
+            marketId: shadow.marketId,
+            city: shadow.city,
+            targetDate: shadow.targetDate,
+            bucket: market.bucket,
+            strategy: 'W3',
+            side: 'BUY_YES',
+            forecastMax: shadow.forecastMax,
+            forecastSigma: shadow.forecastSigma,
+            forecastProbability: shadow.forecastProb,
+            marketNoPrice: market.noPrice,
+            marketYesPrice: shadow.yesPrice,
+            impliedNoProbability: market.noPrice,
+            edgeCents: shadow.edgeCents,
+            kellyFraction: shadow.kellyFraction,
+            recommendedSize: 0, // Will be calculated in execute()
+            confidence: Math.min(shadow.edgeCents / 20, 1), // Edge-based confidence
+            dataSource: forecast.source,
+            createdAt: new Date().toISOString(),
+          };
+          signals.push(buyYesSignal);
         }
       }
       shadowSignalCount += buyYesShadows.length;
@@ -304,9 +333,11 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     }
 
     // Calculate position size using Kelly criterion
+    // For BUY_YES: use YES price; for BUY_NO: use NO price
+    const marketPrice = signal.side === 'BUY_YES' ? signal.marketYesPrice : signal.marketNoPrice;
     const kellyResult = calculateKellySize({
       edge: signal.edgeCents,
-      marketPrice: signal.marketNoPrice,
+      marketPrice,
       bankroll: portfolio.availableCapital,
       kellyMultiplier: config.sizing.kellyMultiplier,
       maxPositionPct: config.sizing.maxPositionPct,
@@ -400,8 +431,9 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
       let fillResult;
 
       if (isSimulationMode()) {
-        // Simulation mode
-        fillResult = simulateOrder(signal.side, signal.marketNoPrice, kellyResult.size);
+        // Simulation mode — use YES price for BUY_YES, NO price for BUY_NO
+        const execPrice = signal.side === 'BUY_YES' ? signal.marketYesPrice : signal.marketNoPrice;
+        fillResult = simulateOrder(signal.side, execPrice, kellyResult.size);
         logger.info('[trade][execute] Order filled', {
           mode: 'simulation', strategy: signal.strategy, side: signal.side,
           city: signal.city, targetDate: signal.targetDate, bucket: signal.bucket.label,
