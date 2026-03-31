@@ -35,6 +35,15 @@ export const config = {
     minConfidence: 0.50,
   },
 
+  // W3: BUY_YES Shadow / Phase 1
+  w3: {
+    maxYesPrice: parseFloat(process.env.W3_MAX_YES_PRICE || '0.15'),
+    minForecastProb: parseFloat(process.env.W3_MIN_FORECAST_PROB || '0.10'),
+    minEdgeCents: parseFloat(process.env.W3_MIN_EDGE_CENTS || '5'),
+    maxBuckets: parseInt(process.env.W3_MAX_BUCKETS || '2', 10),       // 2-Bucket strategy
+    maxCostPerEvent: parseFloat(process.env.W3_MAX_COST_PER_EVENT || '10'), // 2 x $5
+  },
+
   // W2: Enhanced Settlement Picking
   w2: {
     noThresholdC: 0.85,

@@ -193,3 +193,46 @@ CREATE TABLE IF NOT EXISTS source_divergence (
 
 CREATE INDEX IF NOT EXISTS idx_source_divergence_city ON source_divergence(city);
 CREATE INDEX IF NOT EXISTS idx_source_divergence_target_date ON source_divergence(target_date);
+
+-- ============================================================
+-- BUY_YES Shadow Signals Table (Phase 1)
+-- Records hypothetical BUY_YES signals for PM settlement validation
+-- ============================================================
+CREATE TABLE IF NOT EXISTS shadow_signals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  signal_id TEXT NOT NULL UNIQUE,
+  market_id TEXT NOT NULL,
+  city TEXT NOT NULL,
+  target_date TEXT NOT NULL,
+  bucket_label TEXT NOT NULL,
+  target_temp INTEGER NOT NULL,
+  unit TEXT NOT NULL DEFAULT 'C',
+  strategy TEXT NOT NULL DEFAULT 'W3',
+  side TEXT NOT NULL DEFAULT 'BUY_YES',
+  yes_price REAL NOT NULL,
+  forecast_prob REAL NOT NULL,
+  edge_cents REAL NOT NULL,
+  kelly_fraction REAL NOT NULL,
+  hypothetical_size REAL NOT NULL,
+  hypothetical_cost REAL NOT NULL,
+  forecast_max REAL NOT NULL,
+  forecast_sigma REAL NOT NULL,
+  data_source TEXT,
+  -- Settlement fields (filled after PM resolution)
+  pm_outcome TEXT,                  -- 'yes_wins' or 'no_wins'
+  is_win INTEGER,                   -- 1 if bucket matched, 0 if not
+  hypothetical_pnl REAL,            -- calculated PnL
+  settled_at TEXT,
+  settlement_source TEXT,
+  -- Liquidity snapshot
+  yes_best_ask REAL,
+  yes_best_bid REAL,
+  yes_spread_cents REAL,
+  yes_depth_dollars REAL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_shadow_signals_city ON shadow_signals(city);
+CREATE INDEX IF NOT EXISTS idx_shadow_signals_target_date ON shadow_signals(target_date);
+CREATE INDEX IF NOT EXISTS idx_shadow_signals_settled ON shadow_signals(is_win);
+CREATE INDEX IF NOT EXISTS idx_shadow_signals_created_at ON shadow_signals(created_at);

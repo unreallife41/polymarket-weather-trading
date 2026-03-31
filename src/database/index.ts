@@ -1042,6 +1042,207 @@ export function getSourceDivergenceAll(limit: number = 200): SourceDivergenceRec
 }
 
 // ============================================================
+// Shadow Signals (BUY_YES Phase 1)
+// ============================================================
+
+export interface ShadowSignalRecord {
+  signalId: string;
+  marketId: string;
+  city: string;
+  targetDate: string;
+  bucketLabel: string;
+  targetTemp: number;
+  unit: string;
+  strategy: string;
+  side: string;
+  yesPrice: number;
+  forecastProb: number;
+  edgeCents: number;
+  kellyFraction: number;
+  hypotheticalSize: number;
+  hypotheticalCost: number;
+  forecastMax: number;
+  forecastSigma: number;
+  dataSource?: string;
+  // Settlement
+  pmOutcome?: string;
+  isWin?: number;
+  hypotheticalPnl?: number;
+  settledAt?: string;
+  settlementSource?: string;
+  // Liquidity
+  yesBestAsk?: number;
+  yesBestBid?: number;
+  yesSpreadCents?: number;
+  yesDepthDollars?: number;
+  createdAt?: string;
+}
+
+/**
+ * Insert a BUY_YES shadow signal
+ */
+export function insertShadowSignal(signal: ShadowSignalRecord): void {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT INTO shadow_signals (
+      signal_id, market_id, city, target_date, bucket_label,
+      target_temp, unit, strategy, side,
+      yes_price, forecast_prob, edge_cents, kelly_fraction,
+      hypothetical_size, hypothetical_cost,
+      forecast_max, forecast_sigma, data_source,
+      yes_best_ask, yes_best_bid, yes_spread_cents, yes_depth_dollars
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  stmt.run(
+    signal.signalId,
+    signal.marketId,
+    signal.city,
+    signal.targetDate,
+    signal.bucketLabel,
+    signal.targetTemp,
+    signal.unit,
+    signal.strategy || 'W3',
+    signal.side || 'BUY_YES',
+    signal.yesPrice,
+    signal.forecastProb,
+    signal.edgeCents,
+    signal.kellyFraction,
+    signal.hypotheticalSize,
+    signal.hypotheticalCost,
+    signal.forecastMax,
+    signal.forecastSigma,
+    signal.dataSource || null,
+    signal.yesBestAsk ?? null,
+    signal.yesBestBid ?? null,
+    signal.yesSpreadCents ?? null,
+    signal.yesDepthDollars ?? null,
+  );
+}
+
+/**
+ * Get unsettled shadow signals for a given city+targetDate
+ */
+export function getUnsettledShadowSignals(city: string, targetDate: string): ShadowSignalRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const rows = db.prepare(`
+    SELECT * FROM shadow_signals
+    WHERE city = ? AND target_date = ? AND is_win IS NULL
+  `).all(city, targetDate) as any[];
+
+  return rows.map(mapRowToShadowSignal);
+}
+
+/**
+ * Settle a shadow signal with PM outcome
+ */
+export function settleShadowSignal(
+  signalId: string,
+  pmOutcome: string,
+  isWin: boolean,
+  hypotheticalPnl: number,
+  settlementSource: string
+): void {
+  if (!db) throw new Error('Database not initialized');
+
+  db.prepare(`
+    UPDATE shadow_signals
+    SET pm_outcome = ?, is_win = ?, hypothetical_pnl = ?,
+        settled_at = datetime('now'), settlement_source = ?
+    WHERE signal_id = ?
+  `).run(pmOutcome, isWin ? 1 : 0, hypotheticalPnl, settlementSource, signalId);
+}
+
+/**
+ * Get shadow signal performance summary
+ */
+export function getShadowSignalSummary(): {
+  total: number;
+  settled: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  totalPnl: number;
+  avgEdge: number;
+} {
+  if (!db) throw new Error('Database not initialized');
+
+  const row = db.prepare(`
+    SELECT
+      COUNT(*) as total,
+      SUM(CASE WHEN is_win IS NOT NULL THEN 1 ELSE 0 END) as settled,
+      SUM(CASE WHEN is_win = 1 THEN 1 ELSE 0 END) as wins,
+      SUM(CASE WHEN is_win = 0 THEN 1 ELSE 0 END) as losses,
+      COALESCE(SUM(hypothetical_pnl), 0) as total_pnl,
+      AVG(edge_cents) as avg_edge
+    FROM shadow_signals
+  `).get() as any;
+
+  const settled = row.settled || 0;
+  const wins = row.wins || 0;
+
+  return {
+    total: row.total || 0,
+    settled,
+    wins,
+    losses: row.losses || 0,
+    winRate: settled > 0 ? (wins / settled) * 100 : 0,
+    totalPnl: row.total_pnl || 0,
+    avgEdge: row.avg_edge || 0,
+  };
+}
+
+/**
+ * Get all shadow signals (for API)
+ */
+export function getShadowSignals(limit: number = 100): ShadowSignalRecord[] {
+  if (!db) throw new Error('Database not initialized');
+
+  const rows = db.prepare(`
+    SELECT * FROM shadow_signals
+    ORDER BY created_at DESC
+    LIMIT ?
+  `).all(limit) as any[];
+
+  return rows.map(mapRowToShadowSignal);
+}
+
+function mapRowToShadowSignal(row: any): ShadowSignalRecord {
+  return {
+    signalId: row.signal_id,
+    marketId: row.market_id,
+    city: row.city,
+    targetDate: row.target_date,
+    bucketLabel: row.bucket_label,
+    targetTemp: row.target_temp,
+    unit: row.unit,
+    strategy: row.strategy,
+    side: row.side,
+    yesPrice: row.yes_price,
+    forecastProb: row.forecast_prob,
+    edgeCents: row.edge_cents,
+    kellyFraction: row.kelly_fraction,
+    hypotheticalSize: row.hypothetical_size,
+    hypotheticalCost: row.hypothetical_cost,
+    forecastMax: row.forecast_max,
+    forecastSigma: row.forecast_sigma,
+    dataSource: row.data_source,
+    pmOutcome: row.pm_outcome,
+    isWin: row.is_win,
+    hypotheticalPnl: row.hypothetical_pnl,
+    settledAt: row.settled_at,
+    settlementSource: row.settlement_source,
+    yesBestAsk: row.yes_best_ask,
+    yesBestBid: row.yes_best_bid,
+    yesSpreadCents: row.yes_spread_cents,
+    yesDepthDollars: row.yes_depth_dollars,
+    createdAt: row.created_at,
+  };
+}
+
+// ============================================================
 // Mapping Functions
 // ============================================================
 
@@ -1170,4 +1371,9 @@ export default {
   upsertCityCalibration,
   getPortfolioSnapshot,
   insertPortfolioSnapshot,
+  insertShadowSignal,
+  getUnsettledShadowSignals,
+  settleShadowSignal,
+  getShadowSignalSummary,
+  getShadowSignals,
 };

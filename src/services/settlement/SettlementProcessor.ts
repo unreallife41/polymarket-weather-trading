@@ -13,6 +13,8 @@ import {
   insertPortfolioSnapshot,
   getPortfolioSnapshot,
   insertSourceDivergence,
+  getUnsettledShadowSignals,
+  settleShadowSignal,
 } from '../../database';
 import { updateCalibration } from '../calibration/BiasCalibrator';
 import { ForecastSource } from '../../types';
@@ -409,6 +411,81 @@ export async function settleExpiredPositions(): Promise<{
       winRate: snapshot.winRate.toFixed(1),
     },
   });
+
+  // -------------------------------------------------------
+  // Phase 1: Settle BUY_YES shadow signals
+  // For each settled position, check if there are matching
+  // shadow signals for the same city+date and resolve them.
+  // -------------------------------------------------------
+  try {
+    const settledCityDates = new Set<string>();
+    for (const position of expired) {
+      if (position.settledAt || wins + losses > 0) {
+        settledCityDates.add(`${position.city}|${position.targetDate}`);
+      }
+    }
+
+    let shadowSettled = 0;
+    let shadowWins = 0;
+    let shadowLosses = 0;
+    let shadowPnl = 0;
+
+    for (const key of settledCityDates) {
+      const [city, targetDate] = key.split('|');
+      const shadowSignals = getUnsettledShadowSignals(city, targetDate);
+
+      for (const shadow of shadowSignals) {
+        // Check if the shadow signal's bucket was the winning bucket
+        // We need to check via Polymarket market resolution
+        try {
+          const resolution = await getMarketResolution(shadow.marketId);
+          if (!resolution) continue; // Not yet resolved
+
+          const yesWins = resolution.yesWins;
+          const isWin = yesWins; // BUY_YES wins when YES wins
+          const shares = shadow.hypotheticalCost / shadow.yesPrice;
+          const pnl = isWin
+            ? shares * 1.0 - shadow.hypotheticalCost  // Win: shares * $1 - cost
+            : -shadow.hypotheticalCost;                  // Lose: full cost
+
+          settleShadowSignal(
+            shadow.signalId,
+            yesWins ? 'yes_wins' : 'no_wins',
+            isWin,
+            pnl,
+            'polymarket'
+          );
+
+          shadowSettled++;
+          if (isWin) {
+            shadowWins++;
+          } else {
+            shadowLosses++;
+          }
+          shadowPnl += pnl;
+
+          logger.info('[settlement][shadow] BUY_YES shadow settled', {
+            city, targetDate, bucket: shadow.bucketLabel,
+            yesPrice: shadow.yesPrice.toFixed(3),
+            isWin, pnl: pnl.toFixed(2),
+          });
+        } catch (err) {
+          // Non-critical, will retry next cycle
+        }
+      }
+    }
+
+    if (shadowSettled > 0) {
+      logger.info('[settlement][shadow][summary] BUY_YES shadow settlement', {
+        settled: shadowSettled, wins: shadowWins, losses: shadowLosses,
+        pnl: shadowPnl.toFixed(2),
+      });
+    }
+  } catch (shadowErr) {
+    logger.debug('[settlement][shadow] Shadow settlement error', {
+      error: (shadowErr as Error).message,
+    });
+  }
 
   return { settled: actualSettled, wins, losses, totalPnl };
 }

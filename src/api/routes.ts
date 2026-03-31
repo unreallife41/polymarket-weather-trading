@@ -22,6 +22,8 @@ import {
   getSettlementSummary,
   getSourceDivergenceAll,
   getCitySourceDivergence,
+  getShadowSignals,
+  getShadowSignalSummary,
   getDb,
 } from '../database';
 import { config } from '../config';
@@ -455,6 +457,33 @@ export function createApp(): express.Application {
       });
     } catch (error) {
       logger.error('[API] Error in /api/source-divergence', { error: (error as Error).message });
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Shadow Signals (BUY_YES Phase 1)
+  // ============================================================
+
+  /**
+   * GET /api/shadow-signals
+   * BUY_YES shadow signals with performance summary
+   */
+  app.get('/api/shadow-signals', (req: Request, res: Response) => {
+    try {
+      const limit = parseInt(req.query.limit as string) || 100;
+      const signals = getShadowSignals(limit);
+      const summary = getShadowSignalSummary();
+
+      res.json({
+        success: true,
+        summary,
+        count: signals.length,
+        data: signals,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      logger.error('[API] Error in /api/shadow-signals', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });

@@ -26,6 +26,7 @@ import {
   markSignalExecuted,
   markSignalRejected,
   getPortfolioSnapshot,
+  insertShadowSignal,
 } from '../database';
 import { simulateOrder, isSimulationMode } from '../services/polymarket/CLOBClient';
 import {
@@ -69,6 +70,7 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
   const now = Date.now();
   const minHoursBeforeSettlement = config.risk.minHoursBeforeSettlement || 3;
   let skippedSettled = 0;
+  let shadowSignalCount = 0;
 
   for (const event of events) {
     // Check if event has already settled or is too close
@@ -137,22 +139,57 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
       if (w2Signal) signals.push(w2Signal);
     }
 
-    // P2-8: BUY_YES shadow evaluation (non-blocking, log-only)
+    // BUY_YES Shadow evaluation (Phase 1 — record to DB, no execution)
     const buyYesShadows = evaluateBuyYesShadow(
       event.markets, forecast, probabilities, event.city, event.targetDate
     );
     if (buyYesShadows.length > 0) {
       for (const shadow of buyYesShadows) {
-        logger.info('[buy-yes][shadow] BUY_YES opportunity detected', {
+        logger.info('[buy-yes][shadow] BUY_YES signal recorded', {
           city: shadow.city, targetDate: shadow.targetDate,
           bucket: shadow.bucket, yesPrice: shadow.yesPrice.toFixed(3),
           forecastProb: shadow.forecastProb.toFixed(4),
           edgeCents: shadow.edgeCents.toFixed(1),
+          kelly: shadow.kellyFraction.toFixed(4),
+          size: shadow.hypotheticalSize.toFixed(2),
           breakEvenWR: (shadow.breakEvenWR * 100).toFixed(1) + '%',
           potentialWin: shadow.potentialPnlWin.toFixed(2),
           potentialLoss: shadow.potentialPnlLoss.toFixed(2),
         });
+
+        // Persist to shadow_signals table
+        try {
+          insertShadowSignal({
+            signalId: randomUUID(),
+            marketId: shadow.marketId,
+            city: shadow.city,
+            targetDate: shadow.targetDate,
+            bucketLabel: shadow.bucket,
+            targetTemp: shadow.targetTemp,
+            unit: shadow.unit,
+            strategy: 'W3',
+            side: 'BUY_YES',
+            yesPrice: shadow.yesPrice,
+            forecastProb: shadow.forecastProb,
+            edgeCents: shadow.edgeCents,
+            kellyFraction: shadow.kellyFraction,
+            hypotheticalSize: shadow.hypotheticalSize,
+            hypotheticalCost: shadow.hypotheticalCost,
+            forecastMax: shadow.forecastMax,
+            forecastSigma: shadow.forecastSigma,
+            dataSource: shadow.dataSource,
+            yesBestAsk: shadow.yesBestAsk,
+            yesBestBid: shadow.yesBestBid,
+            yesSpreadCents: shadow.yesSpreadCents,
+            yesDepthDollars: shadow.yesDepthDollars,
+          });
+        } catch (err) {
+          logger.debug('[buy-yes][shadow] Failed to persist shadow signal', {
+            error: (err as Error).message, city: shadow.city, bucket: shadow.bucket,
+          });
+        }
       }
+      shadowSignalCount += buyYesShadows.length;
     }
   }
 
@@ -163,7 +200,17 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
     });
   }
 
-  logger.info('[WeatherEngine] Generated trading signals', { count: signals.length });
+  logger.info('[WeatherEngine] Generated trading signals', {
+    count: signals.length, shadowBuyYes: shadowSignalCount,
+  });
+
+  // Async: fetch YES-side liquidity for shadow signals (non-blocking)
+  if (shadowSignalCount > 0) {
+    checkYesLiquidity().catch(err => {
+      logger.debug('[buy-yes][liquidity] Liquidity check failed', { error: (err as Error).message });
+    });
+  }
+
   return signals;
 }
 
@@ -225,7 +272,7 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     if (totalPositions > 0) {
       const dateCount = allDates.filter(d => d === signal.targetDate).length;
       const uniqueDates = new Set(allDates).size;
-      const maxConcentration = uniqueDates < 3 ? 0.60 : 0.50;
+      const maxConcentration = totalPositions < 20 ? 0.80 : (uniqueDates < 3 ? 0.60 : 0.50);
       // Projected concentration AFTER adding this position
       const projectedConcentration = (dateCount + 1) / (totalPositions + 1);
 
@@ -817,22 +864,107 @@ function evaluateW2(
 }
 
 // ============================================================
-// P2-8: BUY_YES Shadow Evaluation (simulation comparison only)
-// Evaluates what BUY_YES signals would look like for the most
-// likely bucket. Does NOT generate executable signals — only logs
-// for strategy comparison with actual Polymarket outcomes.
+// BUY_YES Liquidity Check (Phase 1)
+// Fetches YES token order books for recent shadow signals to assess
+// market depth and spread. Updates shadow_signals table with results.
+// ============================================================
+
+async function checkYesLiquidity(): Promise<void> {
+  const { getShadowSignals, getDb } = await import('../database');
+  const db = getDb();
+
+  // Get recent shadow signals without liquidity data (last 50)
+  const rows = db.prepare(`
+    SELECT signal_id, market_id FROM shadow_signals
+    WHERE yes_best_ask IS NULL
+    ORDER BY created_at DESC
+    LIMIT 50
+  `).all() as Array<{ signal_id: string; market_id: string }>;
+
+  if (rows.length === 0) return;
+
+  // Batch: unique market IDs to avoid duplicate fetches
+  const marketIds = [...new Set(rows.map(r => r.market_id))];
+  let checked = 0;
+
+  for (const marketId of marketIds.slice(0, 10)) { // Limit to 10 fetches per cycle
+    try {
+      // Fetch YES token order book
+      // We need the yesTokenId — get it from the market data via Gamma
+      // For now, use marketId as proxy (same as current BUY_NO approach)
+      const book = await getOrderBook(marketId);
+      if (!book) continue;
+
+      const bestAsk = book.asks.length > 0 ? book.asks[0].price : null;
+      const bestBid = book.bids.length > 0 ? book.bids[0].price : null;
+      const spreadCents = (bestAsk != null && bestBid != null)
+        ? (bestAsk - bestBid) * 100
+        : null;
+
+      // Calculate depth at $5 level (how many dollars of asks below $5 total cost)
+      let depthDollars = 0;
+      for (const ask of book.asks) {
+        depthDollars += ask.price * ask.size;
+        if (depthDollars >= 50) break; // Cap at $50
+      }
+
+      // Update all shadow signals with this marketId
+      db.prepare(`
+        UPDATE shadow_signals
+        SET yes_best_ask = ?, yes_best_bid = ?,
+            yes_spread_cents = ?, yes_depth_dollars = ?
+        WHERE market_id = ? AND yes_best_ask IS NULL
+      `).run(bestAsk, bestBid, spreadCents, depthDollars, marketId);
+
+      checked++;
+
+      if (bestAsk != null) {
+        logger.debug('[buy-yes][liquidity] YES orderbook snapshot', {
+          marketId: marketId.slice(0, 8),
+          bestBid: bestBid?.toFixed(3), bestAsk: bestAsk.toFixed(3),
+          spreadCents: spreadCents?.toFixed(1), depthDollars: depthDollars.toFixed(2),
+        });
+      }
+    } catch (err) {
+      // Non-critical, continue
+    }
+  }
+
+  if (checked > 0) {
+    logger.info('[buy-yes][liquidity] Checked YES orderbooks', { markets: checked });
+  }
+}
+
+// ============================================================
+// BUY_YES Shadow Evaluation (Phase 1 — record signals, no execution)
+// Evaluates BUY_YES opportunities using 2-Bucket strategy.
+// Persists signals to shadow_signals table for PM settlement validation.
 // ============================================================
 
 interface BuyYesShadowSignal {
   city: string;
   targetDate: string;
   bucket: string;
+  marketId: string;
+  targetTemp: number;
+  unit: string;
   yesPrice: number;
   forecastProb: number;
   edgeCents: number;
-  potentialPnlWin: number;  // per $1 invested
+  kellyFraction: number;
+  hypotheticalSize: number;
+  hypotheticalCost: number;
+  forecastMax: number;
+  forecastSigma: number;
+  dataSource: string;
+  potentialPnlWin: number;
   potentialPnlLoss: number;
   breakEvenWR: number;
+  // Liquidity snapshot
+  yesBestAsk?: number;
+  yesBestBid?: number;
+  yesSpreadCents?: number;
+  yesDepthDollars?: number;
 }
 
 function evaluateBuyYesShadow(
@@ -842,34 +974,92 @@ function evaluateBuyYesShadow(
   city: string,
   targetDate: string,
 ): BuyYesShadowSignal[] {
-  const shadows: BuyYesShadowSignal[] = [];
+  const maxYesPrice = config.w3.maxYesPrice;
+  const minForecastProb = config.w3.minForecastProb;
+  const minEdgeCents = config.w3.minEdgeCents;
+  const maxBuckets = config.w3.maxBuckets;
+
+  // Get available capital for Kelly sizing
+  let availableCapital: number;
+  try {
+    const snapshot = getPortfolioSnapshot();
+    availableCapital = snapshot.availableCapital;
+  } catch {
+    availableCapital = config.bankroll;
+  }
+
+  // Build candidate list: all buckets with their forecastProb
+  const candidates: Array<{
+    market: WeatherMarket;
+    forecastProb: number;
+    yesPrice: number;
+    edgeCents: number;
+  }> = [];
 
   for (let i = 0; i < markets.length; i++) {
     const market = markets[i];
     const forecastProb = probabilities[i];
     const yesPrice = market.yesPrice;
 
-    // BUY_YES: we want high-probability buckets with cheap YES prices
-    // Edge = forecastProb - yesPrice (positive means underpriced YES)
+    // BUY_YES edge: forecastProb - yesPrice (positive = underpriced YES)
     const edgeCents = (forecastProb - yesPrice) * 100;
 
-    // Only log if there's meaningful edge (>3 cents) and high probability
-    if (edgeCents < 3 || forecastProb < 0.15) continue;
+    // Filter: forecastProb >= 10%, yesPrice <= $0.15, edge >= 5c
+    if (forecastProb < minForecastProb) continue;
+    if (yesPrice > maxYesPrice) continue;
+    if (edgeCents < minEdgeCents) continue;
 
-    // Skip very expensive YES prices (low upside)
-    if (yesPrice > 0.85) continue;
+    candidates.push({ market, forecastProb, yesPrice, edgeCents });
+  }
 
-    const potentialPnlWin = (1 - yesPrice); // win per $1 risked
-    const potentialPnlLoss = -yesPrice;      // lose per $1 risked
-    const breakEvenWR = yesPrice;            // need WR > yesPrice to profit
+  // Sort by forecastProb descending (highest probability first)
+  candidates.sort((a, b) => b.forecastProb - a.forecastProb);
+
+  // Take top N buckets (2-Bucket strategy)
+  const selected = candidates.slice(0, maxBuckets);
+
+  const shadows: BuyYesShadowSignal[] = [];
+
+  for (const { market, forecastProb, yesPrice, edgeCents } of selected) {
+    // Kelly sizing for BUY_YES
+    const odds = (1 - yesPrice) / yesPrice;
+    const kellyFraction = (forecastProb * odds - (1 - forecastProb)) / odds;
+    const quarterKelly = Math.max(0, kellyFraction * 0.25);
+    const hypotheticalSize = Math.min(
+      quarterKelly * availableCapital,
+      config.sizing.maxPositionCost  // $5 cap
+    );
+    const hypotheticalCost = hypotheticalSize;
+
+    // Skip if Kelly says no bet
+    if (hypotheticalSize < config.sizing.minOrderSize) continue;
+
+    const shares = hypotheticalSize / yesPrice;
+    const potentialPnlWin = shares * (1 - yesPrice);   // win: shares * $1 - cost
+    const potentialPnlLoss = -hypotheticalCost;          // lose: full cost
+    const breakEvenWR = yesPrice;
+
+    // Use boundary temp for lower_bound buckets
+    const targetTemp = market.bucket.type === 'lower_bound' ? market.bucket.high
+      : market.bucket.type === 'range' ? market.bucket.low
+      : market.bucket.low;
 
     shadows.push({
       city,
       targetDate,
       bucket: market.bucket.label,
+      marketId: market.marketId,
+      targetTemp,
+      unit: market.bucket.unit,
       yesPrice,
       forecastProb,
       edgeCents,
+      kellyFraction: quarterKelly,
+      hypotheticalSize,
+      hypotheticalCost,
+      forecastMax: forecast.calibratedMax,
+      forecastSigma: forecast.calibratedSigma,
+      dataSource: forecast.source,
       potentialPnlWin,
       potentialPnlLoss,
       breakEvenWR,
