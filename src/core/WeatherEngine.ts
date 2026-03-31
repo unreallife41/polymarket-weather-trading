@@ -216,7 +216,6 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
 
     // --- P3: Date Concentration Limit ---
     // Max 50% of open positions on any single target date (60% if <3 active dates)
-    // When few positions open (<20), relax to 80% to prevent deadlock
     // Uses projected ratio (after adding this position) to avoid off-by-one
     const allDates = [
       ...openPositionsAtStart.map(p => p.targetDate),
@@ -226,7 +225,7 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
     if (totalPositions > 0) {
       const dateCount = allDates.filter(d => d === signal.targetDate).length;
       const uniqueDates = new Set(allDates).size;
-      const maxConcentration = totalPositions < 20 ? 0.80 : (uniqueDates < 3 ? 0.60 : 0.50);
+      const maxConcentration = uniqueDates < 3 ? 0.60 : 0.50;
       // Projected concentration AFTER adding this position
       const projectedConcentration = (dateCount + 1) / (totalPositions + 1);
 
