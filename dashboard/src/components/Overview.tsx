@@ -37,6 +37,14 @@ interface RiskData {
   status: string;
 }
 
+function pnlColor(v: number) {
+  return v >= 0 ? 'text-green-400' : 'text-red-400';
+}
+
+function pnlText(v: number) {
+  return `${v >= 0 ? '+' : ''}$${Math.abs(v).toFixed(2)}`;
+}
+
 export default function Overview() {
   const { data: portfolioData, loading: portfolioLoading, error: portfolioError } = useApi<PortfolioData>(
     '/api/portfolio',
@@ -74,50 +82,96 @@ export default function Overview() {
     );
   }
 
-  const dailyPnlColor = portfolioData.totalPnl >= 0 ? 'text-green-400' : 'text-red-400';
-  const dailyPnlSign = portfolioData.totalPnl >= 0 ? '+' : '';
+  const accountBalance = portfolioData.totalCapital + portfolioData.totalPnl;
+  const roi = portfolioData.totalCapital > 0
+    ? (portfolioData.totalPnl / portfolioData.totalCapital) * 100
+    : 0;
+  const dailyPnl = riskData.dailyPnl;
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Row 1: Account overview - 3 cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Account Balance = Initial Capital + Total PnL */}
         <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
-          <div className="text-[#94a3b8] text-sm font-medium mb-2">Total Capital</div>
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Account Balance</div>
           <div className="text-[#f1f5f9] text-3xl font-bold">
-            ${portfolioData.totalCapital.toFixed(2)}
+            ${accountBalance.toFixed(2)}
           </div>
-          <div className="text-[#94a3b8] text-xs mt-2">
-            Available: ${portfolioData.availableCapital.toFixed(2)}
+          <div className="text-[#94a3b8] text-xs mt-2 flex justify-between">
+            <span>Initial: ${portfolioData.totalCapital.toFixed(0)}</span>
+            <span>Available: ${portfolioData.availableCapital.toFixed(2)}</span>
           </div>
         </div>
 
+        {/* Total PnL with ROI */}
         <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
-          <div className="text-[#94a3b8] text-sm font-medium mb-2">Open Positions</div>
-          <div className="text-[#f1f5f9] text-3xl font-bold">
-            {portfolioData.openPositions}
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Total PnL</div>
+          <div className={`text-3xl font-bold ${pnlColor(portfolioData.totalPnl)}`}>
+            {pnlText(portfolioData.totalPnl)}
           </div>
-          <div className="text-[#94a3b8] text-xs mt-2">
-            Deployed: ${portfolioData.deployedCapital.toFixed(2)}
+          <div className="text-xs mt-2 flex justify-between">
+            <span className={pnlColor(roi)}>
+              ROI: {roi >= 0 ? '+' : ''}{roi.toFixed(1)}%
+            </span>
+            <span className="text-[#94a3b8]">{portfolioData.totalTrades} trades</span>
           </div>
         </div>
 
+        {/* Today's PnL - using actual daily PnL from risk API */}
         <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
           <div className="text-[#94a3b8] text-sm font-medium mb-2">Today's PnL</div>
-          <div className={`text-3xl font-bold ${dailyPnlColor}`}>
-            {dailyPnlSign}${Math.abs(portfolioData.totalPnl).toFixed(2)}
+          <div className={`text-3xl font-bold ${pnlColor(dailyPnl)}`}>
+            {pnlText(dailyPnl)}
           </div>
           <div className="text-[#94a3b8] text-xs mt-2">
             Daily Limit: ${Math.abs(riskData.maxDailyLoss).toFixed(2)}
           </div>
         </div>
+      </div>
 
+      {/* Row 2: Trading stats - 3 cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Open Positions */}
+        <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Open Positions</div>
+          <div className="text-[#f1f5f9] text-3xl font-bold">
+            {portfolioData.openPositions}
+          </div>
+          <div className="text-[#94a3b8] text-xs mt-2 flex justify-between">
+            <span>Deployed: ${portfolioData.deployedCapital.toFixed(2)}</span>
+            <span>Max: {riskData.maxConcurrentPositions}</span>
+          </div>
+        </div>
+
+        {/* Win Rate */}
         <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
           <div className="text-[#94a3b8] text-sm font-medium mb-2">Win Rate</div>
           <div className="text-[#f1f5f9] text-3xl font-bold">
             {portfolioData.winRate.toFixed(1)}%
           </div>
           <div className="text-[#94a3b8] text-xs mt-2">
-            {portfolioData.winCount}W / {portfolioData.lossCount}L ({portfolioData.totalTrades} total)
+            {portfolioData.winCount}W / {portfolioData.lossCount}L
           </div>
+        </div>
+
+        {/* Avg PnL per Trade */}
+        <div className="bg-[#1e293b] border border-[#334155] rounded-lg p-6">
+          <div className="text-[#94a3b8] text-sm font-medium mb-2">Avg PnL / Trade</div>
+          {(() => {
+            const settled = portfolioData.winCount + portfolioData.lossCount;
+            const avgPnl = settled > 0 ? portfolioData.totalPnl / settled : 0;
+            return (
+              <>
+                <div className={`text-3xl font-bold ${pnlColor(avgPnl)}`}>
+                  {pnlText(avgPnl)}
+                </div>
+                <div className="text-[#94a3b8] text-xs mt-2">
+                  {settled} settled trades
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
 
