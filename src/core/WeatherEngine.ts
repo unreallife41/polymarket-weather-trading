@@ -255,7 +255,23 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
   const openPositionsAtStart = getOpenPositions();
   const newTargetDates: string[] = [];
 
+  // P0 fix: Track existing and newly-opened positions to prevent duplicate positions
+  // Key = marketId:side — only one position per market per direction
+  const existingPositionKeys = new Set(
+    openPositionsAtStart.map(p => `${p.marketId}:${p.side}`)
+  );
+
   for (const signal of signals) {
+    // P0: Duplicate position guard — skip if already holding same market+side
+    const positionKey = `${signal.marketId}:${signal.side}`;
+    if (existingPositionKeys.has(positionKey)) {
+      logger.debug('[execute][skip][duplicate] Already have open position', {
+        city: signal.city, bucket: signal.bucket.label, side: signal.side,
+        marketId: signal.marketId,
+      });
+      markSignalRejected(signal.signalId, 'Duplicate: position already open for this market+side');
+      continue;
+    }
     // Refresh portfolio snapshot EACH iteration to reflect capital used by prior trades
     const portfolio = getPortfolioSnapshot();
 
@@ -508,6 +524,9 @@ export async function execute(signals: TradingSignal[]): Promise<TradeRecord[]> 
 
       // Track new position's target date for concentration checks
       newTargetDates.push(signal.targetDate);
+
+      // P0 fix: Track newly opened position to prevent duplicates within same batch
+      existingPositionKeys.add(positionKey);
 
       // Mark signal as executed
       markSignalExecuted(signal.signalId);
