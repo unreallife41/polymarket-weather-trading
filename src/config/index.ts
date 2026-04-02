@@ -91,8 +91,10 @@ export const config = {
     minCalibrationSamplesSeoul: 14,
     maxCalibrationMaeC: 3.0,
     maxCalibrationMaeF: 5.0,
-    // P0-3: Cities paused due to large data source divergence (OM vs WU)
-    cityBlacklist: (process.env.CITY_BLACKLIST || 'Seoul,Shanghai,Chengdu').split(',').map(s => s.trim()).filter(Boolean),
+    // P0-3: Cities paused due to data source divergence or poor WR
+    // Seoul/Shanghai/Chengdu: OM vs WU divergence (03-29)
+    // Chicago(55% WR), Dallas(64%), Madrid(33%), Atlanta(0%): F-grade cities (04-02)
+    cityBlacklist: (process.env.CITY_BLACKLIST || 'Seoul,Shanghai,Chengdu,Chicago,Dallas,Madrid,Atlanta').split(',').map(s => s.trim()).filter(Boolean),
   },
 
   // Default sigma by forecast horizon

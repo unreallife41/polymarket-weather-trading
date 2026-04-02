@@ -191,32 +191,10 @@ export async function evaluate(events: WeatherEvent[]): Promise<TradingSignal[]>
           });
         }
 
-        // Convert shadow to TradingSignal and push into execution pipeline
-        const market = event.markets.find(m => m.marketId === shadow.marketId);
-        if (market) {
-          const buyYesSignal: TradingSignal = {
-            signalId: shadowSignalId,
-            marketId: shadow.marketId,
-            city: shadow.city,
-            targetDate: shadow.targetDate,
-            bucket: market.bucket,
-            strategy: 'W3',
-            side: 'BUY_YES',
-            forecastMax: shadow.forecastMax,
-            forecastSigma: shadow.forecastSigma,
-            forecastProbability: shadow.forecastProb,
-            marketNoPrice: market.noPrice,
-            marketYesPrice: shadow.yesPrice,
-            impliedNoProbability: market.noPrice,
-            edgeCents: shadow.edgeCents,
-            kellyFraction: shadow.kellyFraction,
-            recommendedSize: 0, // Will be calculated in execute()
-            confidence: Math.min(shadow.edgeCents / 20, 1), // Edge-based confidence
-            dataSource: forecast.source,
-            createdAt: new Date().toISOString(),
-          };
-          signals.push(buyYesSignal);
-        }
+        // W3 BUY_YES: Shadow only — do NOT push into execution pipeline
+        // Disabled 2026-04-02: 0/55 WR, -$275.05 loss. See BUY_YES_POSTMORTEM_20260402.md
+        // Root cause: YES <= $0.15 filter + forecastProb >= 10% are mutually exclusive,
+        // resulting in only extreme tail buckets being selected (0% hit rate).
       }
       shadowSignalCount += buyYesShadows.length;
     }
