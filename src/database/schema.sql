@@ -236,3 +236,51 @@ CREATE INDEX IF NOT EXISTS idx_shadow_signals_city ON shadow_signals(city);
 CREATE INDEX IF NOT EXISTS idx_shadow_signals_target_date ON shadow_signals(target_date);
 CREATE INDEX IF NOT EXISTS idx_shadow_signals_settled ON shadow_signals(is_win);
 CREATE INDEX IF NOT EXISTS idx_shadow_signals_created_at ON shadow_signals(created_at);
+
+-- ============================================================
+-- Scan Cycles Table
+-- One row per runCycle() invocation, anchors market snapshots
+-- ============================================================
+CREATE TABLE IF NOT EXISTS scan_cycles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cycle_id TEXT NOT NULL UNIQUE,
+  started_at TEXT NOT NULL,
+  events_found INTEGER NOT NULL DEFAULT 0,
+  markets_snapshotted INTEGER NOT NULL DEFAULT 0,
+  completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_scan_cycles_started_at ON scan_cycles(started_at);
+
+-- ============================================================
+-- Market Price Snapshots Table
+-- Captures all market YES/NO prices per scan cycle for backtesting
+-- ============================================================
+CREATE TABLE IF NOT EXISTS market_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cycle_id TEXT NOT NULL,
+  scanned_at TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  market_id TEXT NOT NULL,
+  condition_id TEXT NOT NULL,
+  yes_token_id TEXT NOT NULL,
+  no_token_id TEXT NOT NULL,
+  city TEXT NOT NULL,
+  target_date TEXT NOT NULL,
+  bucket_label TEXT NOT NULL,
+  bucket_type TEXT NOT NULL,
+  bucket_low REAL NOT NULL,
+  bucket_high REAL NOT NULL,
+  unit TEXT NOT NULL DEFAULT 'F',
+  yes_price REAL NOT NULL,
+  no_price REAL NOT NULL,
+  volume REAL NOT NULL DEFAULT 0,
+  liquidity REAL NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  end_date TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_snapshots_cycle_id ON market_snapshots(cycle_id);
+CREATE INDEX IF NOT EXISTS idx_market_snapshots_scanned_at ON market_snapshots(scanned_at);
+CREATE INDEX IF NOT EXISTS idx_market_snapshots_market_id ON market_snapshots(market_id);
+CREATE INDEX IF NOT EXISTS idx_market_snapshots_city_date ON market_snapshots(city, target_date);

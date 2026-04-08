@@ -27,6 +27,9 @@ import {
   markSignalRejected,
   getPortfolioSnapshot,
   insertShadowSignal,
+  insertScanCycle,
+  insertMarketSnapshotBatch,
+  purgeOldMarketSnapshots,
 } from '../database';
 import { simulateOrder, isSimulationMode } from '../services/polymarket/CLOBClient';
 import {
@@ -555,6 +558,21 @@ export async function runCycle(): Promise<void> {
     // Step 1: Scan for weather events
     const events = await scan();
 
+    // Step 1.5: Snapshot all market prices for backtesting (non-fatal)
+    const cycleId = randomUUID();
+    const cycleStartedAt = new Date().toISOString();
+    try {
+      insertScanCycle(cycleId, cycleStartedAt);
+      const snapshotCount = insertMarketSnapshotBatch(cycleId, cycleStartedAt, events);
+      logger.debug('[cycle][snapshots] Market snapshots saved', {
+        cycleId: cycleId.slice(0, 8), events: events.length, markets: snapshotCount,
+      });
+    } catch (snapErr) {
+      logger.warn('[cycle][snapshots] Snapshot insert failed (non-fatal)', {
+        error: (snapErr as Error).message,
+      });
+    }
+
     // Step 2: Always monitor open positions (price tracking, alerts, forecast refresh)
     const positions = getOpenPositions();
     const monitorResult = positions.length > 0
@@ -568,6 +586,19 @@ export async function runCycle(): Promise<void> {
     if (positions.length < config.risk.maxConcurrentPositions) {
       signals = await evaluate(events);
       trades = await execute(signals);
+    }
+
+    // Step 3.5: Periodic data retention purge (~once per day, non-fatal)
+    if (Math.random() < (1 / 288)) {
+      try {
+        const retentionDays = parseInt(process.env.SNAPSHOT_RETENTION_DAYS || '30', 10);
+        const purged = purgeOldMarketSnapshots(retentionDays);
+        if (purged > 0) {
+          logger.info('[cycle][retention] Purged old market snapshots', { purged, retentionDays });
+        }
+      } catch (purgeErr) {
+        logger.warn('[cycle][retention] Purge failed (non-fatal)', { error: (purgeErr as Error).message });
+      }
     }
 
     // Step 4: Cycle summary (always logged)

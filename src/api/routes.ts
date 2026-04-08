@@ -25,6 +25,8 @@ import {
   getShadowSignals,
   getShadowSignalSummary,
   getDb,
+  getMarketSnapshots,
+  purgeOldMarketSnapshots,
 } from '../database';
 import { config } from '../config';
 import { CITIES } from '../config/cities';
@@ -565,6 +567,98 @@ export function createApp(): express.Application {
         lines: searchLogFile(filename, keyword, limit),
       });
     } catch (error) {
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // ============================================================
+  // Market Snapshots (Backtesting Data)
+  // ============================================================
+
+  /**
+   * GET /api/market-snapshots
+   * Query historical market price snapshots for backtesting.
+   * Supports: city, targetDate, marketId, cycleId, from, to, limit, offset
+   */
+  app.get('/api/market-snapshots', (req: Request, res: Response) => {
+    try {
+      const result = getMarketSnapshots({
+        city:       req.query.city       as string | undefined,
+        targetDate: req.query.targetDate as string | undefined,
+        marketId:   req.query.marketId   as string | undefined,
+        cycleId:    req.query.cycleId    as string | undefined,
+        fromTime:   req.query.from       as string | undefined,
+        toTime:     req.query.to         as string | undefined,
+        limit:      parseInt(req.query.limit  as string) || 1000,
+        offset:     parseInt(req.query.offset as string) || 0,
+      });
+
+      res.json({
+        success: true,
+        total: result.total,
+        count: result.rows.length,
+        data: result.rows,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      logger.error('[API] Error in /api/market-snapshots', { error: (error as Error).message });
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  /**
+   * GET /api/market-snapshots/price-history
+   * Price time-series for a single market (YES/NO over time).
+   * Required: marketId. Optional: from, to, limit
+   */
+  app.get('/api/market-snapshots/price-history', (req: Request, res: Response) => {
+    try {
+      const marketId = req.query.marketId as string;
+      if (!marketId) {
+        return res.status(400).json({ error: 'marketId query parameter required' });
+      }
+
+      const result = getMarketSnapshots({
+        marketId,
+        fromTime: req.query.from as string | undefined,
+        toTime:   req.query.to   as string | undefined,
+        limit:    parseInt(req.query.limit as string) || 2000,
+      });
+
+      const series = result.rows.map((r: any) => ({
+        scannedAt:  r.scanned_at,
+        yesPrice:   r.yes_price,
+        noPrice:    r.no_price,
+        volume:     r.volume,
+        liquidity:  r.liquidity,
+      }));
+
+      res.json({
+        success: true,
+        marketId,
+        total: result.total,
+        count: series.length,
+        data: series,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      logger.error('[API] Error in /api/market-snapshots/price-history', { error: (error as Error).message });
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  /**
+   * POST /api/market-snapshots/purge
+   * Manually trigger data retention purge. Query: days=N (default 30)
+   */
+  app.post('/api/market-snapshots/purge', (req: Request, res: Response) => {
+    try {
+      const days = parseInt(req.query.days as string) || 30;
+      const purged = purgeOldMarketSnapshots(days);
+      logger.info('[API] Manual market snapshot purge', { days, purged });
+      res.json({ success: true, purged, retentionDays: days, timestamp: new Date().toISOString() });
+    } catch (error) {
+      logger.error('[API] Error in /api/market-snapshots/purge', { error: (error as Error).message });
       res.status(500).json({ error: 'Internal server error' });
     }
   });

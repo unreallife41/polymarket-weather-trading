@@ -15,6 +15,7 @@ import {
   TradeStatus,
   PositionStatus,
   ForecastSource,
+  WeatherEvent,
 } from '../types';
 
 // Declare node modules (workaround for type resolution issues)
@@ -137,6 +138,50 @@ function runMigrations(database: any): void {
     database.exec('ALTER TABLE trades ADD COLUMN settlement_source TEXT');
     logger.info('[Database] Migration: added settlement_source to trades');
   }
+
+  // Migration: market snapshots raw data collection tables
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS scan_cycles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cycle_id TEXT NOT NULL UNIQUE,
+      started_at TEXT NOT NULL,
+      events_found INTEGER NOT NULL DEFAULT 0,
+      markets_snapshotted INTEGER NOT NULL DEFAULT 0,
+      completed_at TEXT
+    )
+  `);
+  database.exec('CREATE INDEX IF NOT EXISTS idx_scan_cycles_started_at ON scan_cycles(started_at)');
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS market_snapshots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cycle_id TEXT NOT NULL,
+      scanned_at TEXT NOT NULL,
+      event_id TEXT NOT NULL,
+      market_id TEXT NOT NULL,
+      condition_id TEXT NOT NULL,
+      yes_token_id TEXT NOT NULL,
+      no_token_id TEXT NOT NULL,
+      city TEXT NOT NULL,
+      target_date TEXT NOT NULL,
+      bucket_label TEXT NOT NULL,
+      bucket_type TEXT NOT NULL,
+      bucket_low REAL NOT NULL,
+      bucket_high REAL NOT NULL,
+      unit TEXT NOT NULL DEFAULT 'F',
+      yes_price REAL NOT NULL,
+      no_price REAL NOT NULL,
+      volume REAL NOT NULL DEFAULT 0,
+      liquidity REAL NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      end_date TEXT
+    )
+  `);
+  database.exec('CREATE INDEX IF NOT EXISTS idx_market_snapshots_cycle_id ON market_snapshots(cycle_id)');
+  database.exec('CREATE INDEX IF NOT EXISTS idx_market_snapshots_scanned_at ON market_snapshots(scanned_at)');
+  database.exec('CREATE INDEX IF NOT EXISTS idx_market_snapshots_market_id ON market_snapshots(market_id)');
+  database.exec('CREATE INDEX IF NOT EXISTS idx_market_snapshots_city_date ON market_snapshots(city, target_date)');
+  logger.info('[Database] Migration: scan_cycles and market_snapshots tables ensured');
 }
 
 // ============================================================
@@ -1336,6 +1381,115 @@ function mapRowToPosition(row: any): Position {
 }
 
 // ============================================================
+// Market Snapshots (Raw Data Collection)
+// ============================================================
+
+export interface MarketSnapshotQueryOptions {
+  marketId?: string;
+  city?: string;
+  targetDate?: string;
+  fromTime?: string;
+  toTime?: string;
+  cycleId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Record the start of a scan cycle
+ */
+export function insertScanCycle(cycleId: string, startedAt: string): void {
+  if (!db) throw new Error('Database not initialized');
+  db.prepare('INSERT INTO scan_cycles (cycle_id, started_at) VALUES (?, ?)').run(cycleId, startedAt);
+}
+
+/**
+ * Batch-insert all market price snapshots for a scan cycle (transactional)
+ */
+export function insertMarketSnapshotBatch(cycleId: string, scannedAt: string, events: WeatherEvent[]): number {
+  if (!db) throw new Error('Database not initialized');
+
+  const stmt = db.prepare(`
+    INSERT INTO market_snapshots (
+      cycle_id, scanned_at, event_id, market_id, condition_id,
+      yes_token_id, no_token_id, city, target_date,
+      bucket_label, bucket_type, bucket_low, bucket_high, unit,
+      yes_price, no_price, volume, liquidity, active, end_date
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const insertMany = db.transaction((rows: any[][]) => {
+    for (const row of rows) stmt.run(...row);
+    return rows.length;
+  });
+
+  const rows: any[][] = [];
+  for (const event of events) {
+    for (const market of event.markets) {
+      if (!market.conditionId) continue;
+      rows.push([
+        cycleId, scannedAt, event.eventId, market.marketId,
+        market.conditionId, market.yesTokenId || '', market.noTokenId || '',
+        market.city, market.targetDate,
+        market.bucket.label, market.bucket.type, market.bucket.low, market.bucket.high, market.bucket.unit,
+        market.yesPrice, market.noPrice, market.volume || 0, market.liquidity || 0,
+        market.active ? 1 : 0, market.endDate || null,
+      ]);
+    }
+  }
+
+  const count = insertMany(rows) as number;
+
+  db.prepare(`
+    UPDATE scan_cycles SET events_found = ?, markets_snapshotted = ?, completed_at = datetime('now')
+    WHERE cycle_id = ?
+  `).run(events.length, count, cycleId);
+
+  return count;
+}
+
+/**
+ * Purge market snapshots older than retentionDays
+ */
+export function purgeOldMarketSnapshots(retentionDays: number = 30): number {
+  if (!db) throw new Error('Database not initialized');
+
+  db.prepare("DELETE FROM scan_cycles WHERE started_at < datetime('now', ?)").run(`-${retentionDays} days`);
+  const result = db.prepare("DELETE FROM market_snapshots WHERE scanned_at < datetime('now', ?)").run(`-${retentionDays} days`);
+  return result.changes as number;
+}
+
+/**
+ * Query market snapshots with filtering and pagination
+ */
+export function getMarketSnapshots(opts: MarketSnapshotQueryOptions): { rows: any[]; total: number } {
+  if (!db) throw new Error('Database not initialized');
+
+  const conditions: string[] = [];
+  const params: any[] = [];
+
+  if (opts.cycleId)    { conditions.push('cycle_id = ?');    params.push(opts.cycleId); }
+  if (opts.marketId)   { conditions.push('market_id = ?');   params.push(opts.marketId); }
+  if (opts.city)       { conditions.push('city = ?');        params.push(opts.city); }
+  if (opts.targetDate) { conditions.push('target_date = ?'); params.push(opts.targetDate); }
+  if (opts.fromTime)   { conditions.push('scanned_at >= ?'); params.push(opts.fromTime); }
+  if (opts.toTime)     { conditions.push('scanned_at <= ?'); params.push(opts.toTime); }
+
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const limit = Math.min(opts.limit ?? 1000, 10000);
+  const offset = opts.offset ?? 0;
+
+  const total = (db.prepare(`SELECT COUNT(*) as c FROM market_snapshots ${where}`).get(...params) as any).c;
+  const rows = db.prepare(`
+    SELECT * FROM market_snapshots ${where}
+    ORDER BY scanned_at DESC, city ASC, target_date ASC
+    LIMIT ? OFFSET ?
+  `).all(...params, limit, offset);
+
+  return { rows, total };
+}
+
+// ============================================================
 // Export All Functions
 // ============================================================
 
@@ -1376,4 +1530,8 @@ export default {
   settleShadowSignal,
   getShadowSignalSummary,
   getShadowSignals,
+  insertScanCycle,
+  insertMarketSnapshotBatch,
+  purgeOldMarketSnapshots,
+  getMarketSnapshots,
 };
