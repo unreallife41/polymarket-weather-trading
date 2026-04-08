@@ -94,7 +94,8 @@ export const config = {
     // P0-3: Cities paused due to data source divergence or poor WR
     // Seoul/Shanghai/Chengdu: OM vs WU divergence (03-29)
     // Chicago(55% WR), Dallas(64%), Madrid(33%), Atlanta(0%): F-grade cities (04-02)
-    cityBlacklist: (process.env.CITY_BLACKLIST || 'Seoul,Shanghai,Chengdu,Chicago,Dallas,Madrid,Atlanta').split(',').map(s => s.trim()).filter(Boolean),
+    // London(60% WR, -$7.44), Singapore(83% WR, -$2.46): independent backtest verified (04-08)
+    cityBlacklist: (process.env.CITY_BLACKLIST || 'Seoul,Shanghai,Chengdu,Chicago,Dallas,Madrid,Atlanta,London,Singapore').split(',').map(s => s.trim()).filter(Boolean),
   },
 
   // Default sigma by forecast horizon
